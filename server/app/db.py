@@ -21,12 +21,20 @@ CREATE INDEX IF NOT EXISTS prices_by_hour ON prices (house, hour);
 CREATE TABLE IF NOT EXISTS items (
     item_id  INTEGER PRIMARY KEY,
     name     TEXT,
-    quality  INTEGER,
+    quality  INTEGER,             -- 0 poor (grey) ... 5 legendary (orange)
     vendor   INTEGER,             -- what a vendor pays, copper
-    class    INTEGER,
-    subclass INTEGER,
-    icon     INTEGER
+    class    TEXT,                -- e.g. "Trade Goods"
+    subclass TEXT,                -- e.g. "Leather"
+    icon     TEXT,                -- icon name, e.g. "inv_misc_leatherscrap_03"
+    source   TEXT                 -- "addon", "classic" (item database) or "wowhead"
 );
+
+-- Wowhead lookups already tried, so a missing item isn't asked for again every upload.
+CREATE TABLE IF NOT EXISTS item_lookups (
+    item_id INTEGER PRIMARY KEY, tried_at INTEGER, found INTEGER
+);
+
+CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT);
 
 CREATE TABLE IF NOT EXISTS alerts_sent (
     house TEXT, item TEXT, kind TEXT, sent_at INTEGER,
@@ -54,6 +62,9 @@ def init():
         cols = {r["name"] for r in con.execute("PRAGMA table_info(prices)")}
         if cols and "daily" not in cols:      # databases made before Auctionator support
             con.execute("ALTER TABLE prices ADD COLUMN daily INTEGER NOT NULL DEFAULT 0")
+        cols = {r["name"] for r in con.execute("PRAGMA table_info(items)")}
+        if cols and "source" not in cols:     # databases made before the item database
+            con.execute("ALTER TABLE items ADD COLUMN source TEXT")   # unknown source: may be overwritten
         con.executescript(SCHEMA)
 
 
@@ -138,14 +149,16 @@ def import_saved_variables(variables, name, size):
             for item_id, info in bridge["items"].items():
                 if not isinstance(info, dict):
                     continue
+                icon = info.get("icon")                      # a file number the web page can't show
                 rows.append((int(item_id), text(info.get("name")), info.get("quality"), info.get("vendor"),
-                             info.get("class"), info.get("subclass"), info.get("icon")))
-            con.executemany(
-                """INSERT INTO items (item_id, name, quality, vendor, class, subclass, icon)
-                   VALUES (?, ?, ?, ?, ?, ?, ?)
+                             info.get("class"), info.get("subclass"), icon if isinstance(icon, str) else None))
+            con.executemany(   # read from the game itself, so it beats every other source
+                """INSERT INTO items (item_id, name, quality, vendor, class, subclass, icon, source)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, 'addon')
                    ON CONFLICT (item_id) DO UPDATE SET
                      name = excluded.name, quality = excluded.quality, vendor = excluded.vendor,
-                     class = excluded.class, subclass = excluded.subclass, icon = excluded.icon""",
+                     class = excluded.class, subclass = excluded.subclass,
+                     icon = COALESCE(excluded.icon, items.icon), source = 'addon'""",
                 rows,
             )
             item_rows = len(rows)

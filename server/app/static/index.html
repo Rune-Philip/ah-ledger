@@ -34,6 +34,9 @@
   tbody tr { cursor:pointer; }
   tbody tr:hover { background:#2a231b; }
   .up { color:var(--up); } .down { color:var(--down); }
+  a { color:var(--gold); }
+  img.ic { width:18px; height:18px; border-radius:3px; vertical-align:-4px; margin-right:7px; border:1px solid #000; }
+  img.ic.big { width:44px; height:44px; vertical-align:middle; margin-right:12px; border-radius:6px; }
   .q0{color:#9d9d9d}.q1{color:#fff}.q2{color:#1eff00}.q3{color:#4a9eff}.q4{color:#c06af5}.q5{color:#ff8000}
   .money .g{color:#f2c14e}.money .s{color:#c7c7cf}.money .c{color:#c58a4b}
   .empty { color:var(--dim); padding:24px; text-align:center; }
@@ -83,7 +86,11 @@ const hourTime = (h, daily) => new Date(h * 3600e3).toLocaleString([], daily
   ? { weekday: "short", day: "numeric", month: "short" } : { weekday: "short", hour: "2-digit", minute: "2-digit" });
 const ago = (h, daily) => h == null ? "–" : h === 0 ? "latest scan"
   : daily ? `${Math.round(h / 24)} day${Math.round(h / 24) === 1 ? "" : "s"} earlier` : `${h}h earlier`;
-const nameCell = it => `<span class="q${it.quality ?? 1}">${esc(it.name)}</span>`;
+// Icons come from Wowhead's image server, by icon name.
+const iconImg = (it, size = "small") => it.icon
+  ? `<img class="ic${size === "large" ? " big" : ""}" loading="lazy" alt="" onerror="this.remove()"
+       src="https://wow.zamimg.com/images/wow/icons/${size}/${encodeURIComponent(it.icon)}.jpg">` : "";
+const nameCell = it => `${iconImg(it)}<span class="q${it.quality ?? 1}">${esc(it.name)}</span>`;
 
 const COLS = {
   name: ["Item", nameCell, it => it.name],
@@ -137,7 +144,8 @@ const VIEWS = {
         <div class="card"><b>${o.index.length}</b><span>${o.daily ? "days" : "hours"} of market history</span></div>
         <div class="card"><b>${named.toLocaleString()}</b><span>item names known</span></div>
       </div>
-      ${named ? "" : `<p class="hint">Auctionator's file has no item names, so items show as numbers for now. Click any item for its history.</p>`}
+      ${named >= o.item_count ? "" : `<p class="hint">${(o.item_count - named).toLocaleString()} items have no name yet, so they show as
+        numbers. The server looks those up on Wowhead in the background (a few hundred per upload); refresh in a few minutes.</p>`}
       <div class="grid2">
         <div class="panel"><h3>Market index: 1.00 = items at their usual price</h3><canvas id="idx"></canvas></div>
         <div class="panel"><h3>Price level by time of day (your local time). Buy at the low hours, sell at the high ones</h3>
@@ -174,7 +182,7 @@ const VIEWS = {
   async vendor() {
     const rows = await api("vendor");
     view(`<p class="hint">Listed for less than a vendor pays. Buy, then sell to any vendor: guaranteed profit.
-      Needs vendor prices, which Auctionator's file doesn't have, so this stays empty for now.</p>
+      Auctionator saves each day's lowest price, so a listing may already be gone: check in game first.</p>
       ${table(rows, ["name", "price", "vendor", "profit", "qty"], "No vendor flips in the latest scan.")}`);
   },
   async movers() {
@@ -208,8 +216,9 @@ async function openItem(it) {
   const d = await api("item", { key: it.key });
   const s = d.stats || it, h = d.history;
   document.getElementById("detailBody").innerHTML = `
-    <h2 style="margin:0 0 6px">${nameCell(s)}</h2>
-    <p class="hint">Item key ${esc(s.key)} · ${h.length} prices stored${s.daily ? " (Auctionator: the lowest price of each day)" : ""}</p>
+    <h2 style="margin:0 0 6px">${iconImg(s, "large")}<span class="q${s.quality ?? 1}">${esc(s.name)}</span></h2>
+    <p class="hint">Item key ${esc(s.key)} · ${h.length} prices stored${s.daily ? " (Auctionator: the lowest price of each day)" : ""}
+      ${s.item_id ? ` · <a href="https://www.wowhead.com/classic/item=${s.item_id}" target="_blank" rel="noopener noreferrer">Wowhead</a>` : ""}</p>
     <div class="cards">
       <div class="card"><b>${money(s.price)}</b><span>price now</span></div>
       <div class="card"><b>${money(s.median7)}</b><span>usual (median)</span></div>
@@ -236,10 +245,12 @@ async function openItem(it) {
 }
 function closeDetail() { document.getElementById("detail").style.display = "none"; }
 document.getElementById("detail").onclick = e => { if (e.target.id === "detail") closeDetail(); };
+document.addEventListener("keydown", e => { if (e.key === "Escape") closeDetail(); });
 
 async function show(name) {
   tab = name; location.hash = name;
   const run = ++showRun;
+  closeDetail();
   document.querySelectorAll("nav button").forEach(b => b.classList.toggle("on", b.dataset.t === name));
   let done = false;
   setTimeout(() => { if (run === showRun && !done) view(`<div class="empty">Loading…</div>`); }, 300);

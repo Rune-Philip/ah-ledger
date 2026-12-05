@@ -9,7 +9,7 @@ from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
-from . import analysis, db, notify
+from . import analysis, db, itemdb, notify
 from .lua_parser import LuaParseError, parse_saved_variables
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
@@ -21,6 +21,8 @@ MAX_UPLOAD = 200 * 1024 * 1024
 app = FastAPI(title="AH Ledger")
 app.mount("/static", StaticFiles(directory=STATIC), name="static")
 db.init()
+itemdb.load_bundled()                               # names, icons and vendor prices
+itemdb.lookup_in_background(analysis.invalidate)    # and Wowhead for any item that's missing
 
 # Which code is running: auto-update.sh writes the git commit into version.txt before each build.
 try:
@@ -87,6 +89,7 @@ def _process_upload(body, name):
         notify.after_upload()
     except Exception:          # the prices are saved by now; a broken alert mustn't fail the upload
         log.exception("alerts failed after upload %s", name)
+    itemdb.lookup_in_background(analysis.invalidate)
     return result
 
 
@@ -111,13 +114,12 @@ def overview(house: str = ""):
     a = analysis.analyse(house)
     with db.connect() as con:
         uploads = [dict(r) for r in con.execute("SELECT * FROM uploads ORDER BY id DESC LIMIT 10")]
-        names = con.execute("SELECT COUNT(*) FROM items").fetchone()[0]
     return {
         "house": house,
         "last_hour": a["last_hour"],
         "item_count": len(a["items"]),
         "daily": a["daily"],
-        "named_items": names,
+        "named_items": sum(1 for it in a["items"].values() if it["named"]),
         "index": a["index"],
         "by_hour": a["by_hour"],
         "uploads": uploads,

@@ -62,7 +62,7 @@ fresh prices to the server within about 15 seconds. Everything is also logged in
 |---|---|
 | Overview | Market index (whole AH vs usual), best time of day to buy and sell (Auctioneer only), recent uploads |
 | Deals | Items 30%+ below their usual price that still profit after the 5% AH cut |
-| Vendor flips | Listings cheaper than what a vendor pays (needs vendor prices; not available yet) |
+| Vendor flips | Listings cheaper than what a vendor pays |
 | Movers | Strongest price trends of the last one to two weeks, rising and falling |
 | My items | Your watch list (leathers and hides by default) and whether now is a good time to sell |
 | All items | Everything, searchable. Click any row for its price and supply chart |
@@ -80,7 +80,12 @@ If you set `UPLOAD_TOKEN`, it asks for it.
   the time-of-day chart stays empty. With Auctioneer it is per scan hour, 7 days, 6 scans.
 - Auctionator counts days from 1 January 2020. If dates on the page look off by years, set
   `AUCTIONATOR_DAY0` in `.env` to the right Unix time for its day zero.
-- Neither addon saves item names, so the web page shows item numbers for now.
+- Item names, icons, quality and vendor prices come from the
+  [wow-classic-items](https://github.com/nexus-devs/wow-classic-items) database (MIT), downloaded
+  when the Docker image is built. Items it doesn't have are looked up on Wowhead in the
+  background, one per second, a few hundred per upload. `ITEM_LOOKUP=0` in `.env` turns that off.
+  Icons load in your browser from Wowhead's image server; click an item for its Wowhead page.
+- Gear with random stats ("of the Monkey") shows its suffix number in brackets, e.g. `[36]`.
 - Prices and history are per auction house: each realm (and faction) is separate.
 - The forecast is a simple trend line, not magic. Treat it as a hint.
 - `tests/make_sample.py` writes fake SavedVariables files for trying the server without WoW.

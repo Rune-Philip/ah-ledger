@@ -138,11 +138,16 @@ def analyse(house):
         name = info.get("name") or (f"Item {iid}" if iid else f"Item {key}")
         if variant:
             name += f" [{variant}]"
+        icon = info.get("icon")
+        if not isinstance(icon, str) or not icon[:1].isalpha():     # the addon's icons are file numbers
+            icon = None
 
         items[key] = {
             "key": key,
             "item_id": iid,
             "name": name,
+            "named": bool(info.get("name")),
+            "icon": icon,
             "quality": info.get("quality"),
             "vendor": info.get("vendor"),
             "price": p_now,
