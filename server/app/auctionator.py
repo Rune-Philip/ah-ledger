@@ -13,6 +13,7 @@ both forms are handled. Auctionator keeps one price per item per day (the day's 
 every day becomes one row at noon UTC of that day.
 """
 import base64
+import math
 import os
 import zlib
 
@@ -64,7 +65,7 @@ def _days(table):
                 day = int(k)
             except (TypeError, ValueError):
                 continue
-            if isinstance(v, (int, float)) and not isinstance(v, bool):
+            if isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v):
                 out[day] = v
     return out
 
@@ -96,7 +97,7 @@ def price_rows(items):
             continue                              # e.g. "version"
         high, low, avail = _days(entry.get("h")), _days(entry.get("l")), _days(entry.get("a"))
         for day in high.keys() | low.keys():
-            prices = [p for p in (high.get(day), low.get(day)) if p is not None and p > 0]
+            prices = [round(p) for p in (high.get(day), low.get(day)) if p is not None and p >= 1]
             if not prices:
                 continue
-            yield str(key), day_hour(day), int(min(prices)), int(avail.get(day) or 0)
+            yield str(key), day_hour(day), min(prices), max(int(avail.get(day) or 0), 0)

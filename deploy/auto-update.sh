@@ -27,6 +27,10 @@ main() {
         return 0
     }
 
+    stamp() {    # lets /api/health say which version is running
+        git log -1 --format='%h %cs %s' > server/app/version.txt
+    }
+
     healthy() {
         for _ in $(seq 1 "${AHL_HEALTH_TRIES:-30}"); do
             curl -sf -m 3 http://localhost:8077/api/health | grep -q '"ah-ledger"' && return 0
@@ -37,6 +41,7 @@ main() {
 
     echo "$(date -Is) updating ${OLD:0:7} -> ${NEW:0:7}"
     git reset --hard --quiet "$NEW"
+    stamp
     if docker compose up -d --build && healthy; then
         echo "$(date -Is) ok: $(git log -1 --format='%h %s')"
         notify "Updated: $(git log -1 --format='%s')" "white_check_mark"
@@ -45,6 +50,7 @@ main() {
         if [ -n "$OLD" ]; then
             echo "$(date -Is) new version failed, rolling back to ${OLD:0:7}"
             git reset --hard --quiet "$OLD"
+            stamp
             docker compose up -d --build
             notify "Update ${NEW:0:7} failed and was rolled back. Log: $PWD/deploy/update.log" "warning"
         else

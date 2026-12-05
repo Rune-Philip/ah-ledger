@@ -102,6 +102,8 @@ def analyse(house):
     series = defaultdict(list)
     hourly_hours = set()          # hours that are real scan times, for the time-of-day chart
     for r in rows:
+        if not r["min_price"] or r["min_price"] <= 0:     # no real price: would break log() and ratios
+            continue
         series[r["item"]].append((r["hour"], r["min_price"], r["quantity"]))
         if not r["daily"]:
             hourly_hours.add(r["hour"])
@@ -151,8 +153,9 @@ def analyse(house):
             "trusted": key in trusted,
             "daily": daily,
             "median7": round(median7) if median7 else None,
-            "min7": min(p for h, p, q in week),
-            "max7": max(p for h, p, q in week),
+            # week is empty for items not listed lately (Auctionator keeps months of days)
+            "min7": min((p for h, p, q in week), default=None),
+            "max7": max((p for h, p, q in week), default=None),
             "avg24": round(statistics.fmean(day)) if day else None,
             "vs_median": (p_now / median7 - 1) if median7 else None,
             "trend_day": trend_day,

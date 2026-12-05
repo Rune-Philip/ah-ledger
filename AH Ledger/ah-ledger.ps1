@@ -161,15 +161,22 @@ function Send-File($file) {
         Say ("Sent to server: {0:N0} prices ({1})" -f $r.price_rows, $what) "Green"
         return $true
     } catch {
+        $err = $_
         $code = 0
-        if ($_.Exception.Response) { $code = [int]$_.Exception.Response.StatusCode }
+        if ($err.Exception.Response) { $code = [int]$err.Exception.Response.StatusCode }
+        # The server explains errors as {"detail": "..."}; show that rather than just the code.
+        $detail = ""
+        if ($err.ErrorDetails -and $err.ErrorDetails.Message) {
+            try { $detail = ($err.ErrorDetails.Message | ConvertFrom-Json).detail } catch { $detail = $err.ErrorDetails.Message }
+        }
         if ($code -eq 401) {
             Write-Host "The server wants a password (UPLOAD_TOKEN in its .env file)." -ForegroundColor Yellow
             $cfg.Token = Read-Host "Password"
             Save-Config $cfg
             return (Send-File $file)
         }
-        Say "Could not send: $($_.Exception.Message)" "Red"
+        Say "Could not send: $($err.Exception.Message)" "Red"
+        if ($detail) { Say "Server says: $detail" "Red" }
         if (-not (Test-Server $cfg.Server)) {
             $found = Find-Server   # the server may have a new address
             if ($found -and $found -ne $cfg.Server) {

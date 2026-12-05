@@ -8,3 +8,4 @@ deploy/failed-commit
 AH Ledger/config.json
 AH Ledger/ah-ledger.log
 *.sqlite3*
+server/app/version.txt

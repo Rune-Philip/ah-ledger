@@ -66,7 +66,8 @@ let showRun = 0;
 const STALE = Symbol("stale");
 const api = (path, params = {}) => {
   const run = showRun, q = new URLSearchParams({ house, ...params });
-  return fetch(`/api/${path}?${q}`).then(r => r.ok ? r.json() : r.json().then(e => Promise.reject(e.detail)))
+  return fetch(`/api/${path}?${q}`)
+    .then(r => r.ok ? r.json() : r.json().catch(() => ({ detail: `Server error ${r.status}` })).then(e => Promise.reject(e.detail)))
     .then(d => run === showRun || path === "item" ? d : Promise.reject(STALE));
 };
 const esc = s => String(s ?? "").replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));

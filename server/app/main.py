@@ -6,7 +6,7 @@ import time
 
 from fastapi import FastAPI, Header, HTTPException, Request
 from fastapi.concurrency import run_in_threadpool
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
 from . import analysis, db, notify
@@ -21,6 +21,20 @@ MAX_UPLOAD = 200 * 1024 * 1024
 app = FastAPI(title="AH Ledger")
 app.mount("/static", StaticFiles(directory=STATIC), name="static")
 db.init()
+
+# Which code is running: auto-update.sh writes the git commit into version.txt before each build.
+try:
+    VERSION = (pathlib.Path(__file__).parent / "version.txt").read_text().strip()
+except OSError:
+    VERSION = "unknown"
+
+
+@app.exception_handler(Exception)
+async def server_error(request: Request, exc: Exception):
+    # A bug should say what went wrong (in JSON, which the web page and the uploader can show),
+    # not just "Internal Server Error".
+    log.exception("error in %s %s", request.method, request.url.path)
+    return JSONResponse(status_code=500, content={"detail": f"Server error: {type(exc).__name__}: {exc}"})
 
 
 def pick_house(house):
@@ -40,7 +54,7 @@ def index():
 @app.get("/api/health")
 def health():
     # "app" lets the uploader recognise this server when it searches your network.
-    return {"ok": True, "app": "ah-ledger"}
+    return {"ok": True, "app": "ah-ledger", "version": VERSION}
 
 
 def check_token(x_token):
@@ -69,7 +83,10 @@ def _process_upload(body, name):
     result = db.import_saved_variables(variables, name, len(body))
     analysis.invalidate()
     log.info("upload %s (%.1fs): %s", name, time.time() - started, result)
-    notify.after_upload()
+    try:
+        notify.after_upload()
+    except Exception:          # the prices are saved by now; a broken alert mustn't fail the upload
+        log.exception("alerts failed after upload %s", name)
     return result
 
 
