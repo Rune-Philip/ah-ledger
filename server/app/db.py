@@ -1,0 +1,160 @@
+import os
+import sqlite3
+import time
+
+from . import auctionator
+
+DB_PATH = os.environ.get("DB_PATH", "/data/ah-ledger.sqlite3")
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS prices (
+    house     TEXT    NOT NULL,   -- Auctioneer: "6931-Horde"; Auctionator: the realm name
+    item      TEXT    NOT NULL,   -- item key: "2318", or "1234:12:5" / "gr:1234:5" for variants
+    hour      INTEGER NOT NULL,   -- hours since 1970-01-01 UTC
+    min_price INTEGER NOT NULL,   -- cheapest listing, copper per item
+    quantity  INTEGER NOT NULL,   -- how many were listed
+    daily     INTEGER NOT NULL DEFAULT 0,   -- 1 = one price for the whole day (Auctionator)
+    PRIMARY KEY (house, item, hour)
+) WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS prices_by_hour ON prices (house, hour);
+
+CREATE TABLE IF NOT EXISTS items (
+    item_id  INTEGER PRIMARY KEY,
+    name     TEXT,
+    quality  INTEGER,
+    vendor   INTEGER,             -- what a vendor pays, copper
+    class    INTEGER,
+    subclass INTEGER,
+    icon     INTEGER
+);
+
+CREATE TABLE IF NOT EXISTS alerts_sent (
+    house TEXT, item TEXT, kind TEXT, sent_at INTEGER,
+    PRIMARY KEY (house, item, kind)
+);
+
+CREATE TABLE IF NOT EXISTS uploads (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    received_at INTEGER, name TEXT, bytes INTEGER,
+    price_rows INTEGER, item_rows INTEGER, note TEXT
+);
+"""
+
+
+def connect():
+    os.makedirs(os.path.dirname(DB_PATH) or ".", exist_ok=True)
+    con = sqlite3.connect(DB_PATH, timeout=30)
+    con.row_factory = sqlite3.Row
+    con.execute("PRAGMA journal_mode=WAL")
+    return con
+
+
+def init():
+    with connect() as con:
+        cols = {r["name"] for r in con.execute("PRAGMA table_info(prices)")}
+        if cols and "daily" not in cols:      # databases made before Auctionator support
+            con.execute("ALTER TABLE prices ADD COLUMN daily INTEGER NOT NULL DEFAULT 0")
+        con.executescript(SCHEMA)
+
+
+def text(value):
+    """Uploads are read as Latin-1 so binary data survives; this turns UTF-8 text back into text."""
+    if not isinstance(value, str):
+        return value
+    try:
+        return value.encode("latin-1").decode("utf-8")
+    except (UnicodeEncodeError, UnicodeDecodeError):
+        return value
+
+
+_UPSERT = """INSERT INTO prices (house, item, hour, min_price, quantity, daily)
+             VALUES (?, ?, ?, ?, ?, ?)
+             ON CONFLICT (house, item, hour) DO UPDATE SET
+               min_price = MIN(min_price, excluded.min_price),
+               quantity  = MAX(quantity, excluded.quantity)"""
+
+
+def delete_house(house):
+    with connect() as con:
+        n = con.execute("DELETE FROM prices WHERE house = ?", (house,)).rowcount
+        con.execute("DELETE FROM alerts_sent WHERE house = ?", (house,))
+    return n
+
+
+def _price_rows(house_data):
+    """Auctioneer layout: {hour: {"price": {item: copper}, "count": {item: qty}}}."""
+    for hour, slot in house_data.items():
+        if not isinstance(slot, dict):
+            continue
+        prices = slot.get("price") or {}
+        counts = slot.get("count") or {}
+        for item, price in prices.items():
+            if not isinstance(price, (int, float)) or price <= 0:
+                continue
+            qty = counts.get(item, 0)
+            yield int(hour), str(item), int(price), int(qty or 0)
+
+
+def import_saved_variables(variables, name, size):
+    """Stores everything we understand from one parsed SavedVariables file."""
+    price_rows = 0
+    item_rows = 0
+    notes = []
+
+    sources = []
+    if isinstance(variables.get("AuctioneerStatsOverTimeData"), dict):
+        sources.append(("Auctioneer", variables["AuctioneerStatsOverTimeData"]))
+    # AHLedgerDB: the AH Ledger addon. AHLedgerBridgeDB: its first version.
+    bridge = variables.get("AHLedgerDB") or variables.get("AHLedgerBridgeDB")
+    if isinstance(bridge, dict) and isinstance(bridge.get("prices"), dict):
+        sources.append(("AH Ledger addon", bridge["prices"]))
+
+    with connect() as con:
+        for source, houses in sources:
+            for house, house_data in houses.items():
+                if not isinstance(house_data, dict):
+                    continue
+                rows = list(_price_rows(house_data))
+                con.executemany(_UPSERT, [(text(str(house)), text(item), hour, price, qty, 0)
+                                          for hour, item, price, qty in rows])
+                price_rows += len(rows)
+            notes.append(source)
+
+        for realm, items in auctionator.realms(variables.get("AUCTIONATOR_PRICE_DATABASE")):
+            realm = text(realm)
+            if isinstance(items, str):                       # couldn't unpack this realm
+                notes.append(f"Auctionator {realm}: {items}")
+                continue
+            rows = [(realm, text(item), hour, price, qty, 1)
+                    for item, hour, price, qty in auctionator.price_rows(items)]
+            if not rows:
+                continue
+            con.executemany(_UPSERT, rows)
+            price_rows += len(rows)
+            notes.append(f"Auctionator {realm}: {len({r[1] for r in rows}):,} items")
+
+        if isinstance(bridge, dict) and isinstance(bridge.get("items"), dict):
+            rows = []
+            for item_id, info in bridge["items"].items():
+                if not isinstance(info, dict):
+                    continue
+                rows.append((int(item_id), text(info.get("name")), info.get("quality"), info.get("vendor"),
+                             info.get("class"), info.get("subclass"), info.get("icon")))
+            con.executemany(
+                """INSERT INTO items (item_id, name, quality, vendor, class, subclass, icon)
+                   VALUES (?, ?, ?, ?, ?, ?, ?)
+                   ON CONFLICT (item_id) DO UPDATE SET
+                     name = excluded.name, quality = excluded.quality, vendor = excluded.vendor,
+                     class = excluded.class, subclass = excluded.subclass, icon = excluded.icon""",
+                rows,
+            )
+            item_rows = len(rows)
+            if "AH Ledger addon" not in notes:
+                notes.append("AH Ledger addon (names)")
+
+        note = ", ".join(notes) or "nothing recognised"
+        con.execute(
+            "INSERT INTO uploads (received_at, name, bytes, price_rows, item_rows, note) VALUES (?, ?, ?, ?, ?, ?)",
+            (int(time.time()), name, size, price_rows, item_rows, note),
+        )
+    return {"price_rows": price_rows, "item_rows": item_rows, "sources": notes}

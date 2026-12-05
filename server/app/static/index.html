@@ -1,0 +1,280 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>AH Ledger</title>
+<script src="/static/chart.umd.min.js"></script>
+<style>
+  :root { --bg:#14110d; --panel:#1f1a14; --line:#3a3024; --text:#e9e0cf; --dim:#9c8f7a;
+          --gold:#f2c14e; --up:#4cc36b; --down:#e0584b; }
+  * { box-sizing: border-box; }
+  body { margin:0; font:14px/1.45 system-ui, -apple-system, Segoe UI, sans-serif; background:var(--bg); color:var(--text); }
+  header { display:flex; gap:16px; align-items:center; padding:14px 22px; border-bottom:1px solid var(--line); flex-wrap:wrap; }
+  header h1 { font-size:18px; margin:0; color:var(--gold); letter-spacing:.5px; }
+  header .meta { color:var(--dim); font-size:13px; }
+  select, input { background:var(--panel); color:var(--text); border:1px solid var(--line); border-radius:6px; padding:6px 8px; font:inherit; }
+  header button { background:var(--panel); color:var(--dim); border:1px solid var(--line); border-radius:6px; padding:5px 9px; cursor:pointer; }
+  nav { display:flex; gap:4px; padding:10px 22px 0; flex-wrap:wrap; }
+  nav button { background:none; border:none; color:var(--dim); padding:8px 14px; font:inherit; cursor:pointer; border-bottom:2px solid transparent; }
+  nav button.on { color:var(--gold); border-bottom-color:var(--gold); }
+  main { padding:18px 22px 40px; }
+  .hint { color:var(--dim); margin:0 0 14px; max-width:860px; }
+  .cards { display:grid; grid-template-columns:repeat(auto-fit, minmax(170px, 1fr)); gap:12px; margin-bottom:18px; }
+  .card { background:var(--panel); border:1px solid var(--line); border-radius:8px; padding:12px 14px; }
+  .card b { display:block; font-size:22px; color:var(--gold); }
+  .card span { color:var(--dim); font-size:12px; }
+  .grid2 { display:grid; grid-template-columns:repeat(auto-fit, minmax(380px, 1fr)); gap:16px; }
+  .panel { background:var(--panel); border:1px solid var(--line); border-radius:8px; padding:14px; }
+  .panel h3 { margin:0 0 10px; font-size:14px; color:var(--dim); font-weight:600; }
+  table { width:100%; border-collapse:collapse; }
+  th, td { text-align:left; padding:7px 10px; border-bottom:1px solid var(--line); white-space:nowrap; }
+  th { color:var(--dim); font-weight:600; font-size:12px; cursor:pointer; user-select:none; }
+  td.num, th.num { text-align:right; font-variant-numeric:tabular-nums; }
+  tbody tr { cursor:pointer; }
+  tbody tr:hover { background:#2a231b; }
+  .up { color:var(--up); } .down { color:var(--down); }
+  .q0{color:#9d9d9d}.q1{color:#fff}.q2{color:#1eff00}.q3{color:#4a9eff}.q4{color:#c06af5}.q5{color:#ff8000}
+  .money .g{color:#f2c14e}.money .s{color:#c7c7cf}.money .c{color:#c58a4b}
+  .empty { color:var(--dim); padding:24px; text-align:center; }
+  #detail { position:fixed; inset:0; background:rgba(0,0,0,.65); display:none; align-items:center; justify-content:center; padding:20px; }
+  #detail .box { background:var(--panel); border:1px solid var(--line); border-radius:10px; width:min(980px, 100%); max-height:92vh; overflow:auto; padding:18px; }
+  #detail .close { float:right; cursor:pointer; color:var(--dim); font-size:20px; }
+  .tablewrap { overflow-x:auto; }
+</style>
+</head>
+<body>
+<header>
+  <h1>⚖ AH Ledger</h1>
+  <select id="house"></select>
+  <button id="delHouse" title="Delete this auction house's data, e.g. test data" style="display:none">🗑</button>
+  <span class="meta" id="meta"></span>
+</header>
+<nav id="tabs"></nav>
+<main id="view"></main>
+<div id="detail"><div class="box"><span class="close" onclick="closeDetail()">✕</span><div id="detailBody"></div></div></div>
+
+<script>
+const TABS = [
+  ["overview", "Overview"], ["deals", "Deals"], ["vendor", "Vendor flips"],
+  ["movers", "Movers"], ["watch", "My items"], ["all", "All items"],
+];
+let house = "", tab = location.hash.slice(1) || "overview", charts = [];
+
+// A tab that loads slowly (big Auctionator files) must not draw over the tab you switched to.
+let showRun = 0;
+const STALE = Symbol("stale");
+const api = (path, params = {}) => {
+  const run = showRun, q = new URLSearchParams({ house, ...params });
+  return fetch(`/api/${path}?${q}`).then(r => r.ok ? r.json() : r.json().then(e => Promise.reject(e.detail)))
+    .then(d => run === showRun || path === "item" ? d : Promise.reject(STALE));
+};
+const esc = s => String(s ?? "").replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
+const money = c => {
+  if (c == null) return "–";
+  c = Math.round(c); const g = Math.floor(c / 10000), s = Math.floor(c % 10000 / 100), cc = c % 100;
+  return `<span class="money">${g ? `<span class="g">${g.toLocaleString()}g</span> ` : ""}${g || s ? `<span class="s">${s}s</span> ` : ""}${g ? "" : `<span class="c">${cc}c</span>`}</span>`;
+};
+const pct = (v, invert) => v == null ? "–" :
+  `<span class="${(invert ? -v : v) >= 0 ? "up" : "down"}">${v >= 0 ? "+" : ""}${(v * 100).toFixed(0)}%</span>`;
+// Auctionator keeps one price per day (filed at noon UTC), so those show a date, not a time.
+const hourTime = (h, daily) => new Date(h * 3600e3).toLocaleString([], daily
+  ? { weekday: "short", day: "numeric", month: "short" } : { weekday: "short", hour: "2-digit", minute: "2-digit" });
+const ago = (h, daily) => h == null ? "–" : h === 0 ? "latest scan"
+  : daily ? `${Math.round(h / 24)} day${Math.round(h / 24) === 1 ? "" : "s"} earlier` : `${h}h earlier`;
+const nameCell = it => `<span class="q${it.quality ?? 1}">${esc(it.name)}</span>`;
+
+const COLS = {
+  name: ["Item", nameCell, it => it.name],
+  price: ["Price now", it => money(it.price), it => it.price, true],
+  median7: ["Usual", it => money(it.median7), it => it.median7, true],
+  vs: ["vs usual", it => pct(it.vs_median, true), it => it.vs_median, true],
+  vsSell: ["vs usual", it => pct(it.vs_median), it => it.vs_median, true],
+  discount: ["Discount", it => `<span class="up">${(it.discount * 100).toFixed(0)}%</span>`, it => it.discount, true],
+  profit: ["Profit", it => money(it.profit), it => it.profit, true],
+  vendor: ["Vendor pays", it => money(it.vendor), it => it.vendor, true],
+  qty: ["Listed", it => (it.quantity ?? 0).toLocaleString(), it => it.quantity, true],
+  qtyChange: ["Supply vs avg", it => pct(it.qty_change, true), it => it.qty_change, true],
+  trend: ["Trend / day", it => pct(it.trend_day), it => it.trend_day, true],
+  forecast: ["Forecast 24h", it => money(it.forecast24), it => it.forecast24, true],
+  points: ["Prices", it => it.points, it => it.points, true],
+  seen: ["Seen", it => ago(it.hours_ago, it.daily), it => -it.hours_ago, true],
+};
+
+function table(rows, cols, emptyText) {
+  if (!rows.length) return `<div class="empty">${emptyText}</div>`;
+  const id = "t" + Math.random().toString(36).slice(2);
+  setTimeout(() => {
+    const el = document.getElementById(id); if (!el) return;
+    let sortCol = null, dir = -1;
+    const draw = () => {
+      if (sortCol) rows.sort((a, b) => ((COLS[sortCol][2](a) ?? -1e18) > (COLS[sortCol][2](b) ?? -1e18) ? 1 : -1) * dir);
+      el.querySelector("tbody").innerHTML = rows.slice(0, 500).map((r, i) =>
+        `<tr data-i="${i}">${cols.map(c => `<td class="${COLS[c][3] ? "num" : ""}">${COLS[c][1](r)}</td>`).join("")}</tr>`).join("");
+    };
+    el.querySelectorAll("th").forEach(th => th.onclick = () => {
+      dir = sortCol === th.dataset.c ? -dir : -1; sortCol = th.dataset.c; draw();
+    });
+    el.querySelector("tbody").onclick = e => { const tr = e.target.closest("tr"); if (tr) openItem(rows[tr.dataset.i]); };
+    draw();
+  });
+  return `<div class="tablewrap"><table id="${id}"><thead><tr>${cols.map(c =>
+    `<th class="${COLS[c][3] ? "num" : ""}" data-c="${c}">${COLS[c][0]}</th>`).join("")}</tr></thead><tbody></tbody></table></div>`;
+}
+
+function destroyCharts() { charts.forEach(c => c.destroy()); charts = []; }
+Chart.defaults.color = "#9c8f7a"; Chart.defaults.borderColor = "#3a3024";
+
+const VIEWS = {
+  async overview() {
+    const o = await api("overview");
+    const named = o.named_items;
+    view(`
+      <div class="cards">
+        <div class="card"><b>${o.item_count.toLocaleString()}</b><span>items tracked</span></div>
+        <div class="card"><b>${o.last_hour ? hourTime(o.last_hour, o.daily) : "–"}</b><span>latest scan</span></div>
+        <div class="card"><b>${o.index.length}</b><span>${o.daily ? "days" : "hours"} of market history</span></div>
+        <div class="card"><b>${named.toLocaleString()}</b><span>item names known</span></div>
+      </div>
+      ${named ? "" : `<p class="hint">Auctionator's file has no item names, so items show as numbers for now. Click any item for its history.</p>`}
+      <div class="grid2">
+        <div class="panel"><h3>Market index: 1.00 = items at their usual price</h3><canvas id="idx"></canvas></div>
+        <div class="panel"><h3>Price level by time of day (your local time). Buy at the low hours, sell at the high ones</h3>
+          ${o.by_hour.some(b => b[1] != null) ? `<canvas id="hod"></canvas>`
+            : `<div class="empty">Needs prices from several times of day. Auctionator keeps only one price per item per day, so this stays empty with Auctionator.</div>`}</div>
+      </div>
+      <div class="panel" style="margin-top:16px"><h3>Recent uploads</h3>
+        <table><thead><tr><th>Received</th><th>File</th><th class="num">Price rows</th><th class="num">Names</th><th>Source</th></tr></thead><tbody>
+        ${o.uploads.map(u => `<tr><td>${new Date(u.received_at * 1000).toLocaleString()}</td><td>${esc(u.name)}</td>
+          <td class="num">${u.price_rows.toLocaleString()}</td><td class="num">${u.item_rows.toLocaleString()}</td><td>${esc(u.note)}</td></tr>`).join("")}
+        </tbody></table></div>`);
+    charts.push(new Chart(document.getElementById("idx"), {
+      type: "line",
+      data: { labels: o.index.map(p => hourTime(p[0], o.daily)), datasets: [{ data: o.index.map(p => p[1]), borderColor: "#f2c14e", pointRadius: 0, tension: .25 }] },
+      options: { plugins: { legend: { display: false } }, scales: { x: { ticks: { maxTicksLimit: 8 } } } },
+    }));
+    if (!document.getElementById("hod")) return;
+    const offset = -new Date().getTimezoneOffset() / 60;
+    const local = Array.from({ length: 24 }, (_, h) => o.by_hour[((h - offset) % 24 + 24) % 24]);
+    charts.push(new Chart(document.getElementById("hod"), {
+      type: "bar",
+      data: { labels: local.map((_, h) => `${String(h).padStart(2, "0")}:00`),
+              datasets: [{ data: local.map(b => b[1]), backgroundColor: local.map(b => b[1] == null ? "#333" : b[1] >= 1 ? "#4cc36b" : "#e0584b") }] },
+      options: { plugins: { legend: { display: false } }, scales: { y: { beginAtZero: false, suggestedMin: .9, suggestedMax: 1.1 } } },
+    }));
+  },
+  async deals() {
+    const rows = await api("deals");
+    view(`<p class="hint">Listings at least 30% below their usual price, where buying and reselling at the usual price
+      still makes money after the auction house's 5% cut. Usual price = median of recent prices: the last
+      14 days for Auctionator (needs prices from 4+ days), the last 7 days for Auctioneer (needs 6+ scans).</p>
+      ${table(rows, ["name", "price", "median7", "discount", "profit", "qty", "trend"], "No deals in the latest scan.")}`);
+  },
+  async vendor() {
+    const rows = await api("vendor");
+    view(`<p class="hint">Listed for less than a vendor pays. Buy, then sell to any vendor: guaranteed profit.
+      Needs vendor prices, which Auctionator's file doesn't have, so this stays empty for now.</p>
+      ${table(rows, ["name", "price", "vendor", "profit", "qty"], "No vendor flips in the latest scan.")}`);
+  },
+  async movers() {
+    const m = await api("movers");
+    view(`<p class="hint">Strongest price trends over the last one to two weeks, like a stock screener. Rising items are worth
+      selling into; falling items are better bought later.</p>
+      <div class="grid2"><div class="panel"><h3>Rising</h3>${table(m.rising, ["name", "price", "trend", "forecast"], "Not enough history yet.")}</div>
+      <div class="panel"><h3>Falling</h3>${table(m.falling, ["name", "price", "trend", "forecast"], "Not enough history yet.")}</div></div>`);
+  },
+  async watch() {
+    const rows = await api("watchlist");
+    view(`<p class="hint">Your watch list (WATCHLIST in the server's .env), set to skinning leathers and hides by default.
+      Green "vs usual" means it's selling above its usual price: a good time to post yours.</p>
+      ${table(rows, ["name", "price", "median7", "vsSell", "trend", "forecast", "qty", "qtyChange", "seen"], "None of your watched items have been scanned yet.")}`);
+  },
+  async all() {
+    const rows = await api("items");
+    view(`<p><input id="q" placeholder="Search items…" style="width:280px"></p><div id="allTable"></div>`);
+    const draw = () => {
+      const q = document.getElementById("q").value.toLowerCase();
+      document.getElementById("allTable").innerHTML = table(rows.filter(r => r.name.toLowerCase().includes(q)),
+        ["name", "price", "median7", "vs", "trend", "qty", "points", "seen"], "No items match.");
+    };
+    document.getElementById("q").oninput = draw; draw();
+  },
+};
+
+function view(html) { destroyCharts(); document.getElementById("view").innerHTML = html; }
+
+async function openItem(it) {
+  const d = await api("item", { key: it.key });
+  const s = d.stats || it, h = d.history;
+  document.getElementById("detailBody").innerHTML = `
+    <h2 style="margin:0 0 6px">${nameCell(s)}</h2>
+    <p class="hint">Item key ${esc(s.key)} · ${h.length} prices stored${s.daily ? " (Auctionator: the lowest price of each day)" : ""}</p>
+    <div class="cards">
+      <div class="card"><b>${money(s.price)}</b><span>price now</span></div>
+      <div class="card"><b>${money(s.median7)}</b><span>usual (median)</span></div>
+      <div class="card"><b>${money(s.min7)} – ${money(s.max7)}</b><span>recent range</span></div>
+      <div class="card"><b>${pct(s.trend_day)}</b><span>trend per day</span></div>
+      <div class="card"><b>${money(s.forecast24)}</b><span>rough forecast, 24h</span></div>
+      <div class="card"><b>${money(s.vendor)}</b><span>vendor pays</span></div>
+    </div>
+    <canvas id="itemChart" height="120"></canvas>`;
+  document.getElementById("detail").style.display = "flex";
+  const top = Math.max(...h.map(p => p.min_price), 1);
+  const [unit, div] = top >= 10000 ? ["gold", 10000] : top >= 100 ? ["silver", 100] : ["copper", 1];
+  charts.push(new Chart(document.getElementById("itemChart"), {
+    data: {
+      labels: h.map(p => hourTime(p.hour, p.daily)),
+      datasets: [
+        { type: "line", label: `Cheapest listing (${unit})`, data: h.map(p => p.min_price / div), borderColor: "#f2c14e", pointRadius: 2, yAxisID: "y" },
+        { type: "bar", label: "Listed", data: h.map(p => p.quantity), backgroundColor: "rgba(120,140,200,.35)", yAxisID: "y1" },
+      ],
+    },
+    options: { scales: { x: { ticks: { maxTicksLimit: 10 } }, y: { position: "left", title: { display: true, text: unit } },
+               y1: { position: "right", grid: { display: false }, title: { display: true, text: "listed" } } } },
+  }));
+}
+function closeDetail() { document.getElementById("detail").style.display = "none"; }
+document.getElementById("detail").onclick = e => { if (e.target.id === "detail") closeDetail(); };
+
+async function show(name) {
+  tab = name; location.hash = name;
+  const run = ++showRun;
+  document.querySelectorAll("nav button").forEach(b => b.classList.toggle("on", b.dataset.t === name));
+  let done = false;
+  setTimeout(() => { if (run === showRun && !done) view(`<div class="empty">Loading…</div>`); }, 300);
+  try { await VIEWS[name](); } catch (e) { if (e !== STALE) view(`<div class="empty">${esc(e)}</div>`); }
+  done = true;
+}
+
+async function start() {
+  document.getElementById("tabs").innerHTML = TABS.map(([t, l]) => `<button data-t="${t}">${l}</button>`).join("");
+  document.querySelectorAll("nav button").forEach(b => b.onclick = () => show(b.dataset.t));
+  const hs = await fetch("/api/houses").then(r => r.json());
+  const sel = document.getElementById("house");
+  sel.innerHTML = hs.map(h => `<option value="${esc(h.house)}">${esc(h.house.replace("-", " · "))} AH</option>`).join("");
+  house = hs[0]?.house || "";
+  sel.onchange = () => { house = sel.value; meta(); show(tab); };
+  const meta = () => { const h = hs.find(x => x.house === house);
+    document.getElementById("meta").textContent = h ? `${h.items.toLocaleString()} items · ${h.scans} ${h.daily ? "days" : "scan hours"}` : "No data yet"; };
+  meta();
+  const del = document.getElementById("delHouse");
+  del.style.display = hs.length ? "" : "none";
+  del.onclick = async () => {
+    if (!confirm(`Delete all prices of the "${house}" auction house? This can't be undone.`)) return;
+    let r = await fetch(`/api/house?${new URLSearchParams({ house })}`, { method: "DELETE" });
+    if (r.status === 401) {
+      const token = prompt("Password (UPLOAD_TOKEN in the server's .env file)");
+      if (!token) return;
+      r = await fetch(`/api/house?${new URLSearchParams({ house })}`, { method: "DELETE", headers: { "X-Token": token } });
+    }
+    if (!r.ok) return alert("Could not delete: " + r.status);
+    location.reload();
+  };
+  if (!hs.length) return view(`<div class="empty">No data yet. Start the uploader on your gaming PC, then type /reload in WoW.</div>`);
+  show(VIEWS[tab] ? tab : "overview");
+}
+window.onhashchange = () => { const t = location.hash.slice(1); if (VIEWS[t] && t !== tab) show(t); };
+start();
+</script>
+</body>
+</html>

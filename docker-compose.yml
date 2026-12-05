@@ -1,0 +1,10 @@
+services:
+  ah-ledger:
+    build: ./server
+    container_name: ah-ledger
+    restart: unless-stopped
+    ports:
+      - "8077:8077"
+    volumes:
+      - ./data:/data
+    env_file: .env

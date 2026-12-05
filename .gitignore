@@ -1,0 +1,10 @@
+data/
+.env
+server/app/static/chart.umd.min.js
+server/app/static/chart.js-LICENSE.md
+deploy/update.log
+__pycache__/
+deploy/failed-commit
+AH Ledger/config.json
+AH Ledger/ah-ledger.log
+*.sqlite3*
