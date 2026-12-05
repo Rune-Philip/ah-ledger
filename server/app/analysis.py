@@ -71,7 +71,7 @@ def invalidate():
 def houses():
     with db.connect() as con:
         rows = con.execute(
-            """SELECT house, MAX(hour) AS last_hour, COUNT(DISTINCT item) AS items,
+            """SELECT house, MIN(hour) AS first_hour, MAX(hour) AS last_hour, COUNT(DISTINCT item) AS items,
                       COUNT(DISTINCT hour) AS scans, MAX(daily) AS daily
                FROM prices GROUP BY house ORDER BY items DESC"""
         ).fetchall()

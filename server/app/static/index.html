@@ -266,8 +266,12 @@ async function start() {
   sel.innerHTML = hs.map(h => `<option value="${esc(h.house)}">${esc(h.house.replace("-", " · "))} AH</option>`).join("");
   house = hs[0]?.house || "";
   sel.onchange = () => { house = sel.value; meta(); show(tab); };
+  // Auctionator's file brings its whole history, so one upload can hold many days: show which.
+  const day = hr => new Date(hr * 3600e3).toLocaleDateString([], { day: "numeric", month: "short" });
   const meta = () => { const h = hs.find(x => x.house === house);
-    document.getElementById("meta").textContent = h ? `${h.items.toLocaleString()} items · ${h.scans} ${h.daily ? "days" : "scan hours"}` : "No data yet"; };
+    document.getElementById("meta").textContent = !h ? "No data yet"
+      : `${h.items.toLocaleString()} items · ${h.scans} ${h.daily ? "days" : "scan hours"} of prices, `
+        + (day(h.first_hour) === day(h.last_hour) ? day(h.last_hour) : `${day(h.first_hour)} – ${day(h.last_hour)}`); };
   meta();
   const del = document.getElementById("delHouse");
   del.style.display = hs.length ? "" : "none";
