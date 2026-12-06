@@ -51,7 +51,8 @@ def pick_house(house):
 
 @app.get("/")
 def index():
-    return FileResponse(STATIC / "index.html")
+    # no-cache: the browser checks for a newer page every time, so updates show up right away.
+    return FileResponse(STATIC / "index.html", headers={"Cache-Control": "no-cache"})
 
 
 @app.get("/api/health")

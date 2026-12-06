@@ -61,6 +61,7 @@
 </header>
 <nav id="tabs"></nav>
 <main id="view"></main>
+<footer class="hint" id="version" style="padding:0 22px 24px; font-size:12px"></footer>
 <div id="detail"><div class="box"><span class="close" onclick="closeDetail()">✕</span><div id="detailBody"></div></div></div>
 
 <script>
@@ -341,6 +342,9 @@ async function manageHouse(h) {
 }
 
 async function start() {
+  // Which version the server runs (written by deploy/auto-update.sh), to check that updates arrive.
+  fetch("/api/health").then(r => r.json()).then(h => {
+    document.getElementById("version").textContent = `Server version: ${h.version}`; }).catch(() => {});
   document.getElementById("tabs").innerHTML = TABS.map(([t, l]) => `<button data-t="${t}">${l}</button>`).join("");
   document.querySelectorAll("nav button").forEach(b => b.onclick = () => show(b.dataset.t));
   const hs = await fetch("/api/houses").then(r => r.json());
