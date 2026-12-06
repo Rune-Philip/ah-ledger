@@ -36,6 +36,15 @@ CREATE TABLE IF NOT EXISTS item_lookups (
 
 CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT);
 
+-- Your settings per auction house. They also apply to every future upload, because
+-- Auctionator's file keeps sending its whole history.
+CREATE TABLE IF NOT EXISTS house_settings (
+    house      TEXT PRIMARY KEY,
+    name       TEXT,                        -- your own name, e.g. "PvP Horde" for Auctionator's "PvP"
+    hidden     INTEGER NOT NULL DEFAULT 0,  -- 1 = ignored: prices deleted, uploads skip it
+    start_hour INTEGER                      -- prices before this are deleted and skipped
+);
+
 CREATE TABLE IF NOT EXISTS alerts_sent (
     house TEXT, item TEXT, kind TEXT, sent_at INTEGER,
     PRIMARY KEY (house, item, kind)
@@ -92,6 +101,50 @@ def delete_house(house):
     return n
 
 
+def house_settings():
+    with connect() as con:
+        return {r["house"]: dict(r) for r in con.execute("SELECT * FROM house_settings")}
+
+
+def _set(con, house, column, value):
+    con.execute(f"INSERT INTO house_settings (house, {column}) VALUES (?, ?) "
+                f"ON CONFLICT (house) DO UPDATE SET {column} = excluded.{column}", (house, value))
+
+
+def name_house(house, name):
+    with connect() as con:
+        _set(con, house, "name", name or None)
+
+
+def set_house_start(house, start_hour):
+    """Keeps only prices from start_hour on, now and in future uploads. None keeps everything."""
+    with connect() as con:
+        _set(con, house, "start_hour", start_hour)
+        if start_hour is None:
+            return 0
+        return con.execute("DELETE FROM prices WHERE house = ? AND hour < ?", (house, start_hour)).rowcount
+
+
+def hide_house(house, hidden):
+    """Ignores an auction house: deletes its prices and skips it in future uploads."""
+    with connect() as con:
+        _set(con, house, "hidden", int(bool(hidden)))
+        if not hidden:
+            return 0
+        n = con.execute("DELETE FROM prices WHERE house = ?", (house,)).rowcount
+        con.execute("DELETE FROM alerts_sent WHERE house = ?", (house,))
+    return n
+
+
+def _filter(settings, house, rows, hour_at):
+    """Applies your settings for a house to rows about to be imported. None = house ignored."""
+    s = settings.get(house) or {}
+    if s.get("hidden"):
+        return None
+    start = s.get("start_hour")
+    return rows if start is None else [r for r in rows if r[hour_at] >= start]
+
+
 def _price_rows(house_data):
     """Auctioneer layout: {hour: {"price": {item: copper}, "count": {item: qty}}}."""
     for hour, slot in house_data.items():
@@ -120,14 +173,18 @@ def import_saved_variables(variables, name, size):
     if isinstance(bridge, dict) and isinstance(bridge.get("prices"), dict):
         sources.append(("AH Ledger addon", bridge["prices"]))
 
+    settings = house_settings()
     with connect() as con:
         for source, houses in sources:
             for house, house_data in houses.items():
                 if not isinstance(house_data, dict):
                     continue
-                rows = list(_price_rows(house_data))
-                con.executemany(_UPSERT, [(text(str(house)), text(item), hour, price, qty, 0)
-                                          for hour, item, price, qty in rows])
+                house = text(str(house))
+                rows = _filter(settings, house, [(house, text(item), hour, price, qty, 0)
+                                                 for hour, item, price, qty in _price_rows(house_data)], 2)
+                if rows is None:
+                    continue
+                con.executemany(_UPSERT, rows)
                 price_rows += len(rows)
             notes.append(source)
 
@@ -136,8 +193,11 @@ def import_saved_variables(variables, name, size):
             if isinstance(items, str):                       # couldn't unpack this realm
                 notes.append(f"Auctionator {realm}: {items}")
                 continue
-            rows = [(realm, text(item), hour, price, qty, 1)
-                    for item, hour, price, qty in auctionator.price_rows(items)]
+            rows = _filter(settings, realm, [(realm, text(item), hour, price, qty, 1)
+                                             for item, hour, price, qty in auctionator.price_rows(items)], 2)
+            if rows is None:
+                notes.append(f"Auctionator {realm}: ignored")
+                continue
             if not rows:
                 continue
             con.executemany(_UPSERT, rows)

@@ -70,8 +70,16 @@ fresh prices to the server within about 15 seconds. Everything is also logged in
 Alerts (ntfy) after each upload with fresh data, at most once per item every 12 hours:
 new deals, and watched items selling 20%+ above usual. Thresholds are in `.env`.
 
-The 🗑 button next to the auction house list deletes that auction house's prices, e.g. test data.
-If you set `UPLOAD_TOKEN`, it asks for it.
+The ⚙ button next to the auction house list manages the selected auction house:
+- **Name** it, e.g. "PvP Horde". Auctionator names auction houses after the realm, sometimes with
+  the faction added, so "PvP" alone doesn't say which side it is.
+- **Only keep prices from a day on**, e.g. the day you started your current character, if another
+  faction's prices got in before that.
+- **Ignore** it: deletes its prices and skips it in future uploads, e.g. for a deleted character or
+  test data. Ignored auction houses are listed there and can be brought back.
+
+These settings also apply to future uploads, because Auctionator's file keeps sending its old data.
+If you set `UPLOAD_TOKEN`, the page asks for it once.
 
 ## Notes
 

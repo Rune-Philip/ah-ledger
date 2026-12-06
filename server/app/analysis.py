@@ -69,13 +69,24 @@ def invalidate():
 
 
 def houses():
+    """Every auction house with prices, plus your settings for it (name, start_hour)."""
+    settings = db.house_settings()
     with db.connect() as con:
         rows = con.execute(
             """SELECT house, MIN(hour) AS first_hour, MAX(hour) AS last_hour, COUNT(DISTINCT item) AS items,
                       COUNT(DISTINCT hour) AS scans, MAX(daily) AS daily
                FROM prices GROUP BY house ORDER BY items DESC"""
         ).fetchall()
-    return [dict(r) for r in rows]
+    out = []
+    for r in rows:
+        s = settings.get(r["house"]) or {}
+        if not s.get("hidden"):
+            out.append({**dict(r), "name": s.get("name"), "start_hour": s.get("start_hour")})
+    return out
+
+
+def hidden_houses():
+    return [h for h, s in db.house_settings().items() if s.get("hidden")]
 
 
 def item_names():

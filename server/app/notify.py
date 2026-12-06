@@ -73,7 +73,7 @@ def after_upload():
         house = h["house"]
         if not analysis.house_is_fresh(house):
             continue
-        where = house.split("-", 1)[-1]
+        where = h.get("name") or house.split("-", 1)[-1]
         with db.connect() as con:
             deals = _fresh_only(con, house, analysis.deals(house)[:5], "deal")
             flips = _fresh_only(con, house, analysis.vendor_flips(house)[:5], "vendor")

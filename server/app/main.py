@@ -1,3 +1,4 @@
+import datetime
 import hmac
 import logging
 import os
@@ -98,13 +99,57 @@ def houses():
     return analysis.houses()
 
 
+@app.get("/api/houses/hidden")
+def hidden_houses():
+    return analysis.hidden_houses()
+
+
 @app.delete("/api/house")
 def delete_house(house: str, x_token: str = Header(default="")):
-    """Removes one auction house's prices, e.g. test data."""
+    """Removes one auction house's prices once. A later upload can bring them back;
+    POST /api/house/hidden keeps them out."""
     check_token(x_token)
     rows = db.delete_house(house)
     analysis.invalidate()
     log.info("deleted house %s (%d rows)", house, rows)
+    return {"deleted_rows": rows}
+
+
+@app.post("/api/house/name")
+def name_house(house: str, name: str = "", x_token: str = Header(default="")):
+    """Your own name for an auction house, e.g. "PvP Horde". An empty name removes it."""
+    check_token(x_token)
+    db.name_house(house, name.strip()[:60])
+    return {"ok": True}
+
+
+@app.post("/api/house/start")
+def house_start(house: str, date: str = "", x_token: str = Header(default="")):
+    """Keeps only prices from this date (YYYY-MM-DD, UTC) on, now and in future uploads.
+    E.g. to drop days when another faction's prices got in. An empty date keeps everything again
+    (the older days come back with the next upload, as Auctionator's file still has them)."""
+    check_token(x_token)
+    start_hour = None
+    if date:
+        try:
+            day = datetime.date.fromisoformat(date)
+        except ValueError:
+            raise HTTPException(400, "date must look like 2026-12-01")
+        start_hour = int(datetime.datetime(day.year, day.month, day.day, tzinfo=datetime.timezone.utc).timestamp()) // 3600
+    rows = db.set_house_start(house, start_hour)
+    analysis.invalidate()
+    log.info("house %s: keeping prices from %s on (%d rows deleted)", house, date or "the start", rows)
+    return {"deleted_rows": rows}
+
+
+@app.post("/api/house/hidden")
+def house_hidden(house: str, hidden: bool = True, x_token: str = Header(default="")):
+    """Ignores an auction house: deletes its prices and skips it in future uploads.
+    hidden=false lets the next upload bring it back."""
+    check_token(x_token)
+    rows = db.hide_house(house, hidden)
+    analysis.invalidate()
+    log.info("house %s %s (%d rows deleted)", house, "ignored" if hidden else "no longer ignored", rows)
     return {"deleted_rows": rows}
 
 

@@ -20,6 +20,12 @@
   nav button.on { color:var(--gold); border-bottom-color:var(--gold); }
   main { padding:18px 22px 40px; }
   .hint { color:var(--dim); margin:0 0 14px; max-width:860px; }
+  .form { display:flex; gap:10px; align-items:flex-end; flex-wrap:wrap; margin:16px 0 6px; }
+  .form label { display:flex; flex-direction:column; gap:4px; color:var(--dim); font-size:13px; }
+  .form input { min-width:260px; }
+  .btn { background:var(--panel); color:var(--text); border:1px solid var(--line); border-radius:6px; padding:7px 12px; font:inherit; cursor:pointer; }
+  .btn:hover { border-color:var(--gold); }
+  .btn.danger { color:var(--down); border-color:#5a2a24; }
   .cards { display:grid; grid-template-columns:repeat(auto-fit, minmax(170px, 1fr)); gap:12px; margin-bottom:18px; }
   .card { background:var(--panel); border:1px solid var(--line); border-radius:8px; padding:12px 14px; }
   .card b { display:block; font-size:22px; color:var(--gold); }
@@ -50,7 +56,7 @@
 <header>
   <h1>⚖ AH Ledger</h1>
   <select id="house"></select>
-  <button id="delHouse" title="Delete this auction house's data, e.g. test data" style="display:none">🗑</button>
+  <button id="manageHouse" title="Rename this auction house or delete its prices" style="display:none">⚙</button>
   <span class="meta" id="meta"></span>
 </header>
 <nav id="tabs"></nav>
@@ -258,34 +264,100 @@ async function show(name) {
   done = true;
 }
 
+// Auctionator's file brings its whole history, so one upload can hold many days: show which.
+const day = hr => new Date(hr * 3600e3).toLocaleDateString([], { day: "numeric", month: "short" });
+const isoDay = hr => new Date(hr * 3600e3).toISOString().slice(0, 10);
+const houseName = h => h.name || h.house.replace("-", " · ");
+
+// Changes need the server's password if UPLOAD_TOKEN is set in its .env file. This browser remembers it.
+async function change(path, params, method) {
+  const url = `/api/${path}?${new URLSearchParams(params)}`;
+  const send = token => fetch(url, { method, headers: token ? { "X-Token": token } : {} });
+  let r = await send(localStorage.getItem("token"));
+  if (r.status === 401) {
+    const token = prompt("Password (UPLOAD_TOKEN in the server's .env file)");
+    if (!token) return null;
+    r = await send(token);
+    if (r.ok) localStorage.setItem("token", token);
+  }
+  const body = await r.json().catch(() => ({}));
+  if (!r.ok) { alert("That didn't work: " + (body.detail || r.status)); return null; }
+  return body;
+}
+
+async function manageHouse(h) {
+  const hidden = await fetch("/api/houses/hidden").then(r => r.json());
+  if (!h) h = null;
+  const name = h ? houseName(h) : "";
+  document.getElementById("detailBody").innerHTML = (!h ? `<h2 style="margin:0 0 6px">Auction houses</h2>` : `
+    <h2 style="margin:0 0 6px">${esc(name)} auction house</h2>
+    <p class="hint">Auctionator calls it <b>${esc(h.house)}</b>. Prices from ${day(h.first_hour)} to ${day(h.last_hour)}
+      (${h.scans} ${h.daily ? "days" : "scan hours"}), ${h.items.toLocaleString()} items.
+      These settings also apply to every future upload, since Auctionator keeps sending its old data.</p>
+    <div class="form">
+      <label>Name shown on this page and in alerts
+        <input id="mName" value="${esc(h.name || "")}" placeholder="e.g. ${esc(h.house)} Horde"></label>
+      <button class="btn" id="mSave">Save name</button>
+    </div>
+    <div class="form">
+      <label>Only keep prices from this day on
+        <input id="mStart" type="date" value="${h.start_hour != null ? isoDay(h.start_hour) : ""}"
+               max="${isoDay(h.last_hour)}"></label>
+      <button class="btn danger" id="mCut">Delete older days</button>
+      ${h.start_hour != null ? `<button class="btn" id="mUncut">Keep all days again</button>` : ""}
+    </div>
+    <p class="hint">E.g. the day you started your current character, if another faction's prices got in before that.</p>
+    <div class="form"><button class="btn danger" id="mHide">Ignore this auction house</button></div>
+    <p class="hint">Deletes its prices and skips it in future uploads. E.g. for a character you deleted.</p>`)
+    + `${hidden.length ? `<h3 style="margin:20px 0 6px;font-size:14px">Ignored auction houses</h3>
+      ${hidden.map((x, i) => `<div class="form" style="margin:6px 0">${esc(x)}
+        <button class="btn" data-unhide="${i}">Stop ignoring</button></div>`).join("")}
+      <p class="hint">It comes back with your next upload.</p>` : ""}`;
+  document.getElementById("detail").style.display = "flex";
+  const $ = id => document.getElementById(id);
+  document.querySelectorAll("[data-unhide]").forEach(b => b.onclick = async () => {
+    if (await change("house/hidden", { house: hidden[+b.dataset.unhide], hidden: false }, "POST")) location.reload();
+  });
+  if (!h) return;
+  $("mSave").onclick = async () => {
+    if (await change("house/name", { house: h.house, name: $("mName").value }, "POST")) location.reload();
+  };
+  $("mCut").onclick = async () => {
+    const date = $("mStart").value;
+    if (!date) return alert("Pick a day first.");
+    if (!confirm(`Delete all ${name} prices from before ${date}, now and in future uploads?`)) return;
+    const r = await change("house/start", { house: h.house, date }, "POST");
+    if (r) { alert(`Deleted ${r.deleted_rows.toLocaleString()} prices.`); location.reload(); }
+  };
+  if ($("mUncut")) $("mUncut").onclick = async () => {
+    if (await change("house/start", { house: h.house, date: "" }, "POST")) {
+      alert("Done. The older days come back with your next upload."); location.reload();
+    }
+  };
+  $("mHide").onclick = async () => {
+    if (!confirm(`Delete all ${name} prices and ignore this auction house in future uploads?`)) return;
+    if (await change("house/hidden", { house: h.house, hidden: true }, "POST")) location.reload();
+  };
+}
+
 async function start() {
   document.getElementById("tabs").innerHTML = TABS.map(([t, l]) => `<button data-t="${t}">${l}</button>`).join("");
   document.querySelectorAll("nav button").forEach(b => b.onclick = () => show(b.dataset.t));
   const hs = await fetch("/api/houses").then(r => r.json());
   const sel = document.getElementById("house");
-  sel.innerHTML = hs.map(h => `<option value="${esc(h.house)}">${esc(h.house.replace("-", " · "))} AH</option>`).join("");
-  house = hs[0]?.house || "";
-  sel.onchange = () => { house = sel.value; meta(); show(tab); };
-  // Auctionator's file brings its whole history, so one upload can hold many days: show which.
-  const day = hr => new Date(hr * 3600e3).toLocaleDateString([], { day: "numeric", month: "short" });
+  sel.innerHTML = hs.map(h => `<option value="${esc(h.house)}">${esc(houseName(h))} AH</option>`).join("");
+  const saved = localStorage.getItem("house");
+  house = hs.some(h => h.house === saved) ? saved : hs[0]?.house || "";
+  sel.value = house;
+  sel.onchange = () => { house = sel.value; localStorage.setItem("house", house); meta(); show(tab); };
   const meta = () => { const h = hs.find(x => x.house === house);
     document.getElementById("meta").textContent = !h ? "No data yet"
       : `${h.items.toLocaleString()} items · ${h.scans} ${h.daily ? "days" : "scan hours"} of prices, `
         + (day(h.first_hour) === day(h.last_hour) ? day(h.last_hour) : `${day(h.first_hour)} – ${day(h.last_hour)}`); };
   meta();
-  const del = document.getElementById("delHouse");
-  del.style.display = hs.length ? "" : "none";
-  del.onclick = async () => {
-    if (!confirm(`Delete all prices of the "${house}" auction house? This can't be undone.`)) return;
-    let r = await fetch(`/api/house?${new URLSearchParams({ house })}`, { method: "DELETE" });
-    if (r.status === 401) {
-      const token = prompt("Password (UPLOAD_TOKEN in the server's .env file)");
-      if (!token) return;
-      r = await fetch(`/api/house?${new URLSearchParams({ house })}`, { method: "DELETE", headers: { "X-Token": token } });
-    }
-    if (!r.ok) return alert("Could not delete: " + r.status);
-    location.reload();
-  };
+  const gear = document.getElementById("manageHouse");
+  gear.style.display = "";
+  gear.onclick = () => manageHouse(hs.find(x => x.house === house));
   if (!hs.length) return view(`<div class="empty">No data yet. Start the uploader on your gaming PC, then type /reload in WoW.</div>`);
   show(VIEWS[tab] ? tab : "overview");
 }
