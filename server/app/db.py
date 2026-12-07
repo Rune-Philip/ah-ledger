@@ -26,7 +26,9 @@ CREATE TABLE IF NOT EXISTS items (
     class    TEXT,                -- e.g. "Trade Goods"
     subclass TEXT,                -- e.g. "Leather"
     icon     TEXT,                -- icon name, e.g. "inv_misc_leatherscrap_03"
-    source   TEXT                 -- "addon", "classic" (item database) or "wowhead"
+    source   TEXT,                -- "addon", "classic" (item database) or "wowhead"
+    item_level INTEGER,
+    fire_res   INTEGER            -- fire resistance on the item, for Onyxia's Lair
 );
 
 -- Wowhead lookups already tried, so a missing item isn't asked for again every upload.
@@ -74,6 +76,9 @@ def init():
         cols = {r["name"] for r in con.execute("PRAGMA table_info(items)")}
         if cols and "source" not in cols:     # databases made before the item database
             con.execute("ALTER TABLE items ADD COLUMN source TEXT")   # unknown source: may be overwritten
+        for column in ("item_level", "fire_res"):  # added for Raid watch
+            if cols and column not in cols:
+                con.execute(f"ALTER TABLE items ADD COLUMN {column} INTEGER")
         con.executescript(SCHEMA)
 
 

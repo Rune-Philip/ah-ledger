@@ -62,6 +62,7 @@ fresh prices to the server within about 15 seconds. Everything is also logged in
 |---|---|
 | Overview | Market index (whole AH vs usual), best time of day to buy and sell (Auctioneer only), recent uploads |
 | Deals | Items 30%+ below their usual price that still profit after the 5% AH cut |
+| Raid watch | Raid basket (potions, elixirs, flasks, raid food, herbs, elemental and enchanting materials, fire resistance gear) vs its price before the raid opening: what raiders stock up on before, what rose after |
 | Vendor flips | Listings cheaper than what a vendor pays |
 | Movers | Strongest price trends of the last one to two weeks, rising and falling |
 | My items | Your watch list (leathers and hides by default) and whether now is a good time to sell |
@@ -94,6 +95,8 @@ If you set `UPLOAD_TOKEN`, the page asks for it once.
   background, one per second, a few hundred per upload. `ITEM_LOOKUP=0` in `.env` turns that off.
   Icons load in your browser from Wowhead's image server; click an item for its Wowhead page.
 - Gear with random stats ("of the Monkey") shows its suffix number in brackets, e.g. `[36]`.
+- Raid watch compares against the raid opening in `EVENTS` (default: WoW Forever's raids, 9 Dec 2026,
+  3 pm PST). Events show as a red dashed line on the price charts. Add later raids in `.env`.
 - Prices and history are per auction house: each realm (and faction) is separate.
 - The forecast is a simple trend line, not magic. Treat it as a hint.
 - `tests/make_sample.py` writes fake SavedVariables files for trying the server without WoW.

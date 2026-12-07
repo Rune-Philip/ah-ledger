@@ -27,14 +27,16 @@ LOOKUP_URL = os.environ.get("ITEM_LOOKUP_URL", "https://nether.wowhead.com/toolt
 LOOKUPS_PER_RUN = 300
 RETRY_AFTER = 7 * 86400
 
-_UPSERT = """INSERT INTO items (item_id, name, quality, vendor, class, subclass, icon, source)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+_UPSERT = """INSERT INTO items (item_id, name, quality, vendor, class, subclass, icon, source, item_level, fire_res)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
              ON CONFLICT (item_id) DO UPDATE SET
                name = excluded.name, quality = excluded.quality,
                vendor = COALESCE(excluded.vendor, items.vendor),
                class = COALESCE(excluded.class, items.class),
                subclass = COALESCE(excluded.subclass, items.subclass),
-               icon = COALESCE(excluded.icon, items.icon), source = excluded.source
+               icon = COALESCE(excluded.icon, items.icon), source = excluded.source,
+               item_level = COALESCE(excluded.item_level, items.item_level),
+               fire_res = COALESCE(excluded.fire_res, items.fire_res)
              WHERE items.source IS NOT 'addon'"""
 
 
@@ -52,8 +54,9 @@ def load_bundled():
             return 0
         with gzip.open(ITEMDB_PATH, "rt", encoding="utf-8") as f:
             rows = json.load(f)
-        con.executemany(_UPSERT, [(iid, name, quality, vendor, cls, sub, icon, "classic")
-                                  for iid, name, icon, quality, vendor, cls, sub in rows])
+        rows = [(list(r) + [None] * 9)[:9] for r in rows]     # older files have fewer columns
+        con.executemany(_UPSERT, [(iid, name, quality, vendor, cls, sub, icon, "classic", level, fire)
+                                  for iid, name, icon, quality, vendor, cls, sub, level, fire in rows])
         con.execute("INSERT INTO meta (key, value) VALUES ('itemdb', ?) "
                     "ON CONFLICT (key) DO UPDATE SET value = excluded.value", (stamp,))
     log.info("item database: %d items loaded", len(rows))
@@ -119,7 +122,7 @@ def lookup_missing(on_found=None):
                             (item_id, int(time.time()), int(info is not None)))
                 if info:
                     name, quality, icon = info
-                    con.execute(_UPSERT, (item_id, name, quality, None, None, None, icon, "wowhead"))
+                    con.execute(_UPSERT, (item_id, name, quality, None, None, None, icon, "wowhead", None, None))
                     found += 1
         log.info("Wowhead: %d of %d names found", found, len(ids))
         if found and on_found:

@@ -10,7 +10,7 @@ from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
-from . import analysis, db, itemdb, notify
+from . import analysis, db, itemdb, notify, raid
 from .lua_parser import LuaParseError, parse_saved_variables
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
@@ -175,6 +175,18 @@ def overview(house: str = ""):
 @app.get("/api/deals")
 def deals(house: str = "", min_discount: float | None = None, min_profit: float | None = None):
     return analysis.deals(pick_house(house), min_discount, min_profit)
+
+
+@app.get("/api/raid")
+def raid_watch(house: str = "", all: bool = False):
+    """Prices around the raid opening: the raid basket, or every item with all=true."""
+    return raid.watch(pick_house(house), all)
+
+
+@app.get("/api/events")
+def events():
+    """Game events (e.g. raid openings) that the price charts mark."""
+    return raid.events()
 
 
 @app.get("/api/vendor")

@@ -66,10 +66,10 @@
 
 <script>
 const TABS = [
-  ["overview", "Overview"], ["deals", "Deals"], ["vendor", "Vendor flips"],
+  ["overview", "Overview"], ["deals", "Deals"], ["raid", "Raid watch"], ["vendor", "Vendor flips"],
   ["movers", "Movers"], ["watch", "My items"], ["all", "All items"],
 ];
-let house = "", tab = location.hash.slice(1) || "overview", charts = [];
+let house = "", tab = location.hash.slice(1) || "overview", charts = [], EVENTS = [];
 
 // A tab that loads slowly (big Auctionator files) must not draw over the tab you switched to.
 let showRun = 0;
@@ -114,6 +114,9 @@ const COLS = {
   forecast: ["Forecast 24h", it => money(it.forecast24), it => it.forecast24, true],
   points: ["Prices", it => it.points, it => it.points, true],
   seen: ["Seen", it => ago(it.hours_ago, it.daily), it => -it.hours_ago, true],
+  baseline: ["Before raid", it => money(it.baseline), it => it.baseline, true],
+  change: ["vs before raid", it => pct(it.change), it => it.change, true],
+  peak: ["Highest since", it => money(it.peak), it => it.peak, true],
 };
 
 function table(rows, cols, emptyText) {
@@ -139,6 +142,25 @@ function table(rows, cols, emptyText) {
 
 function destroyCharts() { charts.forEach(c => c.destroy()); charts = []; }
 Chart.defaults.color = "#9c8f7a"; Chart.defaults.borderColor = "#3a3024";
+// Draws game events (e.g. the raid opening) as a dashed line on any chart given the data's hours.
+Chart.register({
+  id: "eventLines",
+  afterDatasetsDraw(chart, args, opts) {
+    const hours = opts.hours, x = chart.scales.x, a = chart.chartArea;
+    if (!hours || hours.length < 2 || !x) return;
+    for (const ev of EVENTS) {
+      if (ev.hour <= hours[0] || ev.hour > hours[hours.length - 1]) continue;
+      const i = hours.findIndex(h => h >= ev.hour);
+      const f = (ev.hour - hours[i - 1]) / (hours[i] - hours[i - 1]);
+      const px = x.getPixelForValue(i - 1) + f * (x.getPixelForValue(i) - x.getPixelForValue(i - 1));
+      const c = chart.ctx;
+      c.save(); c.strokeStyle = "#e0584b"; c.setLineDash([5, 4]); c.beginPath();
+      c.moveTo(px, a.top); c.lineTo(px, a.bottom); c.stroke(); c.setLineDash([]);
+      c.fillStyle = "#e0584b"; c.font = "11px system-ui"; c.fillText(ev.label.split(" (")[0], px + 4, a.top + 11);
+      c.restore();
+    }
+  },
+});
 
 const VIEWS = {
   async overview() {
@@ -167,7 +189,8 @@ const VIEWS = {
     charts.push(new Chart(document.getElementById("idx"), {
       type: "line",
       data: { labels: o.index.map(p => hourTime(p[0], o.daily)), datasets: [{ data: o.index.map(p => p[1]), borderColor: "#f2c14e", pointRadius: 0, tension: .25 }] },
-      options: { plugins: { legend: { display: false } }, scales: { x: { ticks: { maxTicksLimit: 8 } } } },
+      options: { plugins: { legend: { display: false }, eventLines: { hours: o.index.map(p => p[0]) } },
+                 scales: { x: { ticks: { maxTicksLimit: 8 } } } },
     }));
     if (!document.getElementById("hod")) return;
     const offset = -new Date().getTimezoneOffset() / 60;
@@ -185,6 +208,42 @@ const VIEWS = {
       still makes money after the auction house's 5% cut. Usual price = median of recent prices: the last
       14 days for Auctionator (needs prices from 4+ days), the last 7 days for Auctioneer (needs 6+ scans).</p>
       ${table(rows, ["name", "price", "median7", "discount", "profit", "qty", "trend"], "No deals in the latest scan.")}`);
+  },
+  async raid() {
+    const showAll = localStorage.getItem("raidAll") === "1";
+    const r = await api("raid", { all: showAll });
+    if (!r.event) return view(`<div class="empty">No raid or event set. Add EVENTS to the server's .env file.</div>`);
+    const diff = r.event.hour - Date.now() / 3600e3, opened = diff <= 0;
+    const span = h => { h = Math.abs(h); const d = Math.floor(h / 24), hh = Math.floor(h % 24);
+      return d ? `${d} day${d === 1 ? "" : "s"} ${hh} h` : `${hh} h ${Math.floor(h % 1 * 60)} min`; };
+    const when = new Date(r.event.hour * 3600e3).toLocaleString([], { weekday: "long", day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" });
+    const rising = r.items.filter(i => i.change != null && i.change >= 0.2).length;
+    const level = r.index.length ? r.index[r.index.length - 1][1] : null;
+    view(`
+      <p class="hint"><b style="color:var(--gold)">${esc(r.event.label)}</b>: ${when} (your time),
+        ${opened ? `opened ${span(diff)} ago` : `opens in ${span(diff)}`}.</p>
+      <p class="hint">${opened
+        ? "Items that rose since the raid opened are what to sell now, and what to buy early before the next raid. Prices usually peak in the first days, so don't wait too long."
+        : "Rising items are what raiders are stocking up on. Buy what is still at or below its price before the raid, then sell in the first days after it opens."}
+        "Before raid" is the item's usual price over the 14 days before ${opened ? "the raid opened" : "today"}.</p>
+      <div class="cards">
+        <div class="card"><b>${r.items.length.toLocaleString()}</b><span>${r.all ? "items" : "raid basket items"} on this auction house</span></div>
+        <div class="card"><b>${level ? level.toFixed(2) : "–"}</b><span>price level now vs before the raid (1.00 = same)</span></div>
+        <div class="card"><b>${rising}</b><span>items 20%+ above their price before the raid</span></div>
+      </div>
+      <div class="panel" style="margin-bottom:14px"><h3>${r.all ? "All items" : "Raid basket"}: price level vs before the raid (1.00 = same)</h3>
+        ${r.index.length > 1 ? `<canvas id="raidIdx" height="80"></canvas>` : `<div class="empty">Needs a few days of prices.</div>`}</div>
+      <label class="hint" style="display:block;cursor:pointer"><input type="checkbox" id="raidAll" ${showAll ? "checked" : ""}>
+        Show all items. The raid basket is potions, elixirs, flasks, raid food, herbs, elemental and enchanting
+        materials, and fire resistance gear for Onyxia.</label>
+      ${table(r.items, ["name", "price", "baseline", "change", ...(opened ? ["peak"] : []), "trend", "qty", "points"],
+              "No raid basket items on this auction house yet. Scan the whole auction house in Auctionator.")}`);
+    document.getElementById("raidAll").onchange = e => { localStorage.setItem("raidAll", e.target.checked ? "1" : "0"); show("raid"); };
+    if (r.index.length > 1) charts.push(new Chart(document.getElementById("raidIdx"), {
+      type: "line",
+      data: { labels: r.index.map(p => hourTime(p[0], r.daily)), datasets: [{ data: r.index.map(p => p[1]), borderColor: "#f2c14e", pointRadius: 2, tension: .25 }] },
+      options: { plugins: { legend: { display: false }, eventLines: { hours: r.index.map(p => p[0]) } }, scales: { x: { ticks: { maxTicksLimit: 10 } } } },
+    }));
   },
   async vendor() {
     const rows = await api("vendor");
@@ -246,7 +305,8 @@ async function openItem(it) {
         { type: "bar", label: "Listed", data: h.map(p => p.quantity), backgroundColor: "rgba(120,140,200,.35)", yAxisID: "y1" },
       ],
     },
-    options: { scales: { x: { ticks: { maxTicksLimit: 10 } }, y: { position: "left", title: { display: true, text: unit } },
+    options: { plugins: { eventLines: { hours: h.map(p => p.hour) } },
+               scales: { x: { ticks: { maxTicksLimit: 10 } }, y: { position: "left", title: { display: true, text: unit } },
                y1: { position: "right", grid: { display: false }, title: { display: true, text: "listed" } } } },
   }));
 }
@@ -362,6 +422,7 @@ async function start() {
   const gear = document.getElementById("manageHouse");
   gear.style.display = "";
   gear.onclick = () => manageHouse(hs.find(x => x.house === house));
+  EVENTS = await fetch("/api/events").then(r => r.json()).catch(() => []);
   if (!hs.length) return view(`<div class="empty">No data yet. Start the uploader on your gaming PC, then type /reload in WoW.</div>`);
   show(VIEWS[tab] ? tab : "overview");
 }
