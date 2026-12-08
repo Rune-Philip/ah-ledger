@@ -4,18 +4,19 @@ Price history, deals and alerts for the WoW: Forever auction house, running on y
 
 ```
 Gaming PC                                         Home server
-WoW + Auctionator scan the AH
-WoW saves Auctionator.lua
-(logout, exit or /reload)
-  └─ "AH Ledger" program sees it ── HTTP ──►     AH Ledger (Docker)
+AH Ledger addon: Scan button at the AH
+Save (/reload): WoW writes AHLedger.lua
+  └─ "AH Ledger" program copies each scan to
+     Documents\AH Ledger\Scans ── HTTP ──►         AH Ledger (Docker)
                                                    ├─ SQLite: every price, forever
                                                    ├─ web page  http://<server-ip>:8077
                                                    └─ ntfy alerts to your phone
 ```
 
-No extra addon and nothing scans twice: Auctionator already scans the auction house and saves
-its price history. The program sends that file to the server, which keeps all of it.
-Auctioneer's `Auctioneer_Stats_OverTime.lua` works too, if you use that instead.
+The AH Ledger addon scans the whole auction house in one go and records every item's cheapest
+buyout. The program copies each scan to your Documents folder as a CSV file and sends it to the
+server, which keeps all of it. Auctionator's `Auctionator.lua` (or Auctioneer's
+`Auctioneer_Stats_OverTime.lua`) is sent too, if you have it.
 
 ## 1. Server (home lab)
 
@@ -47,15 +48,45 @@ Run it every 5 minutes from cron (`crontab -e`):
    If you downloaded it as a zip: right-click the zip, Properties, tick **Unblock**, then unzip.
 2. Double-click **`AH Ledger.cmd`**. The first time it:
    - searches your home network for the server (no need to know its IP; if it can't find it, it asks);
-   - finds your WoW folder and `Auctionator.lua` by itself (or asks);
-   - saves both in `config.json`. Delete that file to run the setup again.
+   - finds your WoW Forever folder by itself (or asks);
+   - saves both in `config.json`. Delete that file to run the setup again;
+   - installs the AH Ledger addon in WoW (and updates it whenever the program has a newer one).
+     Restart WoW once after that, so it loads.
 3. Leave the window open while you play. It sends the prices every time WoW saves them and
    closes by itself after WoW closes. Tip: right-click `AH Ledger.cmd`, Send to, Desktop
    (create shortcut), and start it when you start WoW.
 
 WoW only saves when you log out, exit or type `/reload`. After an AH scan, `/reload` gets the
 fresh prices to the server within about 15 seconds. Everything is also logged in `ah-ledger.log`.
-When it starts, the window shows which `Auctionator.lua` it watches and when WoW last saved it.
+When it starts, the window shows which files it watches and when WoW last saved them.
+
+## 3. Scanning with the AH Ledger addon
+
+1. In WoW, open the auction house. The AH Ledger panel appears next to it.
+2. Press **Scan auction house** and keep the auction house open until the bar is full
+   (a minute or two). It asks for every auction at once, reads them, then waits for item info.
+3. Press **Save** (it reloads your UI, which makes WoW write the scan to disk).
+4. Double-click **`Upload scans.cmd`**: it copies new scans to `Documents\AH Ledger\Scans`
+   (one CSV file per scan) and sends the ones the server doesn't have yet. `AH Ledger.cmd`, if
+   it's running, does the same by itself.
+
+The auction house allows one full scan per 15 minutes, for all addons together: Auctionator's
+full scan counts too. The addon keeps the last 20 scans; `Documents\AH Ledger\Scans` keeps them
+all, and `sent-scans.txt` next to it lists the ones already sent.
+
+Scans go into their own auction house on the web page, e.g. "PvP Horde (scan)": realm and faction
+come from the character that scanned, so they never mix with Auctionator's prices. A scan file:
+
+```
+#AHLedger scan v1;id=2026-12-08_200000;realm=PvP;faction=Horde;started=…;finished=…;auctions=…;items=…;skipped=…;complete=1;addon=1.0
+item,min_buyout,quantity,auctions,quality,name
+2318,95,240,12,1,"Light Leather"
+14188:-36,150000,1,1,2,"Cindercloth Robe of the Eagle"
+```
+
+`min_buyout` is copper per single item; `quantity` is how many are listed; `item` is the item
+number, plus the random suffix for gear "of the Eagle". `complete=0` means the auction house was
+closed while item info was still loading, so some items may be missing.
 
 Prices stop at an old date? Open **Data check** on the web page. Auctionator only saves prices
 when it scans the auction house (a full scan in Auctionator's tab; wait for its "Finished processing"
@@ -74,7 +105,7 @@ scanned on that WoW account, e.g. a deleted character's; the server keeps each o
 | Movers | Strongest price trends of the last one to two weeks, rising and falling |
 | My items | Your watch list (leathers and hides by default) and whether now is a good time to sell |
 | All items | Everything, searchable. Click any row for its price and supply chart, and every stored price |
-| Data check | Whether your prices arrive: each auction house's newest day, items priced per day, what each upload held, whether it was the same file as before, and when Auctionator last did a full scan |
+| Data check | Whether your prices arrive: each auction house's newest day, items priced per day, what each upload held, whether it was the same file as before, and when the last scan was |
 
 Alerts (ntfy) after each upload with fresh data, at most once per item every 12 hours:
 new deals, and watched items selling 20%+ above usual. Thresholds are in `.env`.
@@ -92,9 +123,10 @@ If you set `UPLOAD_TOKEN`, the page asks for it once.
 
 ## Notes
 
-- Auctionator keeps one price per item per day: the day's lowest listing. So the server stores
-  one price per day, "usual" is the median of the last 14 days (needs 4 days of an item), and
-  the time-of-day chart stays empty. With Auctioneer it is per scan hour, 7 days, 6 scans.
+- Scans from the addon (and Auctioneer) are stored per scan hour: "usual" is the median of the
+  last 7 days and needs 6 scans of an item. Auctionator keeps one price per item per day (the
+  day's lowest listing), so for its prices "usual" is the median of the last 14 days (needs 4 days)
+  and the time-of-day chart stays empty.
 - Auctionator counts days from 1 January 2020. If dates on the page look off by years, set
   `AUCTIONATOR_DAY0` in `.env` to the right Unix time for its day zero.
 - Item names, icons, quality and vendor prices come from the
@@ -108,3 +140,5 @@ If you set `UPLOAD_TOKEN`, the page asks for it once.
 - Prices and history are per auction house: each realm (and faction) is separate.
 - The forecast is a simple trend line, not magic. Treat it as a hint.
 - `tests/make_sample.py` writes fake SavedVariables files for trying the server without WoW.
+  `lua5.1 tests/addon_sim.lua "AH Ledger/AHLedger/AHLedger.lua" out.lua` runs the addon against a
+  simulated auction house and writes its saved variables the way WoW does.

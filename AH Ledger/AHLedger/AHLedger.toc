@@ -1,0 +1,8 @@
+## Interface: 16001, 120100, 120105
+## Title: AH Ledger
+## Notes: Scans the auction house for your AH Ledger server. Open the auction house and press Scan.
+## Version: 1.0
+## SavedVariables: AHLedgerScans, AHLedgerState
+## IconTexture: Interface\Icons\INV_Misc_Coin_02
+
+AHLedger.lua
