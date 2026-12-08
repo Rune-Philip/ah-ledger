@@ -11,7 +11,7 @@ from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
-from . import analysis, datacheck, db, itemdb, notify, raid, scan
+from . import analysis, datacheck, db, itemdb, notify, raid
 from .lua_parser import LuaParseError, parse_saved_variables
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
@@ -82,20 +82,13 @@ async def upload(request: Request, name: str = "upload.lua", modified: int = 0,
 
 def _process_upload(body, name, modified=0):
     started = time.time()
-    sha256, modified = hashlib.sha256(body).hexdigest(), modified if modified > 0 else None
-    if scan.is_scan(body):           # a scan from the AH Ledger addon, sent by "Upload scans"
-        try:
-            result = db.import_scan(scan.parse(body), name, len(body), sha256, modified)
-        except scan.ScanError as e:
-            raise HTTPException(400, f"Could not read {name}: {e}") from e
-    else:
-        try:
-            # Latin-1 keeps every byte as it is: Auctionator stores binary data inside Lua strings.
-            variables = parse_saved_variables(body.decode("latin-1"))
-        except LuaParseError as e:
-            raise HTTPException(400, f"Could not read {name}: {e}") from e
-        result = db.import_saved_variables(variables, name, len(body), sha256, modified,
-                                           datacheck.file_times(variables))
+    try:
+        # Latin-1 keeps every byte as it is: Auctionator stores binary data inside Lua strings.
+        variables = parse_saved_variables(body.decode("latin-1"))
+    except LuaParseError as e:
+        raise HTTPException(400, f"Could not read {name}: {e}") from e
+    result = db.import_saved_variables(variables, name, len(body), hashlib.sha256(body).hexdigest(),
+                                       modified if modified > 0 else None, datacheck.file_times(variables))
     analysis.invalidate()
     log.info("upload %s (%.1fs): %s", name, time.time() - started, result)
     try:

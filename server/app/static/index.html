@@ -294,15 +294,15 @@ const VIEWS = {
       pick the one you play on in the list at the top.`]);
     const checked = c.uploads.filter(u => u.details);
     const u = checked.find(x => x.details.houses.some(y => y.house === h.house)) || checked[0];
-    const names = [...new Set(c.uploads.filter(x => !(x.details && x.details.scan)).map(x => x.name))];
+    const names = [...new Set(c.uploads.map(x => x.name))];
     if (names.length > 1) checks.push([null, "Files", `AH Ledger sends ${names.length} different files, one per WoW account folder:
       ${names.map(esc).join(", ")}. Each holds the prices scanned by the characters on that account.`]);
     if (!u) checks.push([null, "Latest upload", `Uploads from before the data check was added don't say what was in them.
       Start AH Ledger on your gaming PC (or type /reload in WoW) once, then look here again.`]);
     else {
       checks.push([null, "Latest upload", `${when(u.received_at)}: ${esc(u.name)}, ${mb(u.bytes)}`
-        + (u.modified && !u.details.scan ? `, saved by WoW ${when(u.modified)}` : "")]);
-      const same = !u.details.scan && u.details.same_as && u.details.same_as < u.received_at;   // each scan is its own file
+        + (u.modified ? `, saved by WoW ${when(u.modified)}` : "")]);
+      const same = u.details.same_as && u.details.same_as < u.received_at;
       if (same) {
         const old = u.received_at - u.details.same_as > 86400;
         checks.push([!old, "New file?", `No: exactly the same file as the one sent ${when(u.details.same_as)}. ` + (old
@@ -310,7 +310,7 @@ const VIEWS = {
              If you did, AH Ledger may be watching another WoW folder or account than the one you play on:
              its window shows the folder it watches at the top ("WoW: …").`
           : "AH Ledger sends the file again each time it starts, so this is normal.")]);
-      } else if (!u.details.scan && checked.some(x => x !== u && x.name === u.name)) checks.push([true, "New file?", "Yes, WoW saved a new file since the upload before."]);
+      } else if (checked.some(x => x !== u && x.name === u.name)) checks.push([true, "New file?", "Yes, WoW saved a new file since the upload before."]);
       const f = u.details.houses.find(x => x.house === h.house);
       if (f && f.error) checks.push([false, "In the file", `${esc(h.house)} couldn't be read: ${esc(f.error)}`]);
       else if (f && f.last_hour != null) checks.push([age(f.last_hour) <= 1, "In the file", `${f.items.toLocaleString()} items for ${esc(h.house)},
@@ -324,15 +324,8 @@ const VIEWS = {
         Auctionator keeps the prices of every realm and faction you have scanned on this WoW account in the same file,
         so they come along with every upload, even from a character you deleted. The server keeps each auction house
         separate, so they don't mix. To drop one: pick it at the top, ⚙, "Ignore this auction house".`]);
-      const scan = u.details.times.find(t => /GetAllScan|ReplicateScan/i.test(t.key)), s = u.details.scan;
-      if (s) {
-        const n = v => Number(v || 0).toLocaleString();
-        const took = s.started ? ` (took ${Math.max(1, Math.round((s.finished - s.started) / 60))} min)` : "";
-        checks.push([s.complete === "0" ? false : null, "Scan", `Done with the AH Ledger addon ${when(Number(s.finished))}${took}:
-          ${s.auctions ? `${n(s.auctions)} auctions, ` : ""}${n(s.items || (f && f.items))} items with a buyout price.`
-          + (s.complete === "0" ? " The auction house was closed before every item had loaded, so some items may be missing." : "")
-          + (fresh ? "" : ` For newer prices, scan again at the auction house (the addon's Scan button), press Save, then run "Upload scans".`)]);
-      } else if (scan) {
+      const scan = u.details.times.find(t => /GetAllScan|ReplicateScan/i.test(t.key));
+      if (scan) {
         // One time for the whole file (the character you last scanned with), so compare it with the file's newest prices.
         const newest = Math.max(...u.details.houses.map(x => x.last_hour ?? 0));
         const later = dayNo(scan.time / 3600) > dayNo(newest);
@@ -350,7 +343,7 @@ const VIEWS = {
     }
     // Straight from the latest file of each WoW account folder: items priced per day, per auction house.
     const latest = [];
-    for (const x of checked) if (!x.details.scan && !latest.some(y => y.name === x.name)) latest.push(x);
+    for (const x of checked) if (!latest.some(y => y.name === x.name)) latest.push(x);
     const matrix = x => {
       const hs2 = x.details.houses.filter(y => y.per_day && y.per_day.length);
       if (!hs2.length) return "";
@@ -369,7 +362,6 @@ const VIEWS = {
     if (c.days.length) for (let x = c.days[0][0]; x <= c.days[c.days.length - 1][0]; x += 24) dayHours.push(x);
     const times = u ? u.details.times : [];
     const timeName = k => /GetAllScan|ReplicateScan/i.test(k) ? "Auctionator's last full scan"
-      : k === "AH Ledger scan" ? "Scan finished"
       : /BrowseScan/i.test(k) ? "Auctionator's last search"
       : /POSTING_HISTORY/i.test(k) ? "Your last auction posted with Auctionator" : k;
     view(`
@@ -393,7 +385,7 @@ const VIEWS = {
       <div class="panel" style="margin-bottom:16px"><h3>Recent uploads</h3><div class="tablewrap"><table class="plain">
         <thead><tr><th>Received</th><th>File</th><th class="num">Size</th><th>Saved by WoW</th><th>What was in it</th></tr></thead><tbody>
         ${c.uploads.map(x => `<tr><td>${when(x.received_at)}</td><td>${esc(x.name)}</td><td class="num">${mb(x.bytes)}</td>
-          <td>${x.details && x.details.scan ? `scanned ${when(Number(x.details.scan.finished))}` : x.modified ? when(x.modified) : "–"}</td><td style="white-space:normal">${!x.details ? esc(x.note)
+          <td>${x.modified ? when(x.modified) : "–"}</td><td style="white-space:normal">${!x.details ? esc(x.note)
             : (x.details.houses.map(y => y.error ? `${esc(y.house)}: couldn't be read`
                 : (y.last_hour != null ? `${esc(y.house)}: ${y.items.toLocaleString()} items up to ${day(y.last_hour)}${y.ignored ? " (ignored)" : ""}` : esc(y.house))
                   + (y.unread ? ` <span class="warn">(${y.unread.toLocaleString()} unreadable)</span>` : "")).join("<br>") || "no prices")
@@ -472,7 +464,7 @@ const day = hr => new Date(hr * 3600e3).toLocaleDateString([], { day: "numeric",
 const isoDay = hr => new Date(hr * 3600e3).toISOString().slice(0, 10);
 const dayNo = hr => { const d = new Date(hr * 3600e3); return Math.floor((d.getTime() - d.getTimezoneOffset() * 60e3) / 864e5); };   // local calendar day
 const when = t => new Date(t * 1000).toLocaleString([], { weekday: "short", day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" });
-const mb = b => b < 104858 ? `${Math.max(1, Math.round(b / 1024))} KB` : `${(b / 1048576).toFixed(1)} MB`;
+const mb = b => `${(b / 1048576).toFixed(1)} MB`;
 const houseName = h => h.name || h.house.replace("-", " · ");
 
 // Changes need the server's password if UPLOAD_TOKEN is set in its .env file. This browser remembers it.

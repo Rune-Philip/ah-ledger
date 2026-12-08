@@ -1,23 +1,12 @@
 # AH Ledger
-# Sends your auction house prices to your AH Ledger home server: scans from the AH Ledger addon,
-# and Auctionator's (or Auctioneer's) price file if you have one.
-#
-# "AH Ledger.cmd" starts it while you play: it sends the prices every time WoW saves them (logout,
-#     exit or /reload) and closes by itself after WoW closes.
-# "Upload scans.cmd" (-Scans) does it once: copies new addon scans to Documents\AH Ledger\Scans,
-#     sends every scan the server doesn't have yet, and stops.
-# It also installs the AH Ledger addon (the AHLedger folder next to this file) into WoW.
+# Sends your auction house prices (Auctionator, or Auctioneer) to your AH Ledger home server.
+# Start it when you play (double-click "AH Ledger.cmd"). It sends the prices every time WoW
+# saves them (logout, exit or /reload) and closes by itself after WoW closes.
 # To run the first-time setup again, delete config.json next to this file.
-param([switch]$Scans)
 
 $Port       = 8077
 # The SavedVariables files that hold prices. Auctionator first: that is the one you use.
 $PriceFiles = @("Auctionator.lua", "Auctioneer_Stats_OverTime.lua")
-$AddonName  = "AHLedger"                          # the addon, and its SavedVariables file AHLedger.lua
-$AddonFiles = Join-Path $PSScriptRoot $AddonName
-$DocsFolder = Join-Path ([Environment]::GetFolderPath("MyDocuments")) "AH Ledger"
-$ScanFolder = Join-Path $DocsFolder "Scans"       # every scan as a CSV file
-$SentList   = Join-Path $DocsFolder "sent-scans.txt"
 $ConfigFile = Join-Path $PSScriptRoot "config.json"
 $LogFile    = Join-Path $PSScriptRoot "ah-ledger.log"
 $sent       = @{}
@@ -71,7 +60,7 @@ function Find-PriceFiles($wowPath) {
     })
 }
 
-# Returns the game folder, e.g. ...\World of Warcraft\_forever_: preferably one with a price file.
+# Returns the game folder that has a price file, e.g. ...\World of Warcraft\_forever_
 function Find-WowFolder {
     $roots = New-Object System.Collections.Generic.List[string]
     foreach ($key in 'HKLM:\SOFTWARE\WOW6432Node\Blizzard Entertainment\World of Warcraft',
@@ -91,17 +80,12 @@ function Find-WowFolder {
     foreach ($game in "_forever_", "_*_") {
         foreach ($root in $roots) {
             if (-not (Test-Path -LiteralPath $root)) { continue }
-            foreach ($name in @("$AddonName.lua") + $PriceFiles) {
+            foreach ($name in $PriceFiles) {
                 $hit = Get-ChildItem -Path (Join-Path $root "$game\WTF\Account\*\SavedVariables\$name") -File -ErrorAction SilentlyContinue |
                        Select-Object -First 1
                 if ($hit) { return $hit.Directory.Parent.Parent.Parent.Parent.FullName }
             }
         }
-    }
-    # No prices saved yet: WoW Forever's folder will do, so the addon can be installed.
-    foreach ($root in $roots) {
-        $game = Join-Path $root "_forever_"
-        if (Test-Path -LiteralPath (Join-Path $game "Interface")) { return $game }
     }
     return $null
 }
@@ -154,8 +138,9 @@ function Start-Setup {
     if ($wow) { Say "Found WoW with auction house prices in $wow" "Green" }
     while (-not $wow) {
         Write-Host ""
-        Write-Host "Couldn't find your WoW Forever folder." -ForegroundColor Yellow
-        Write-Host "Paste it here, e.g. C:\Program Files (x86)\World of Warcraft\_forever_"
+        Write-Host "Couldn't find Auctionator's price file (Auctionator.lua)." -ForegroundColor Yellow
+        Write-Host "Open the auction house in WoW and let Auctionator scan, type /reload, and try again,"
+        Write-Host "or paste your World of Warcraft folder, e.g. C:\Program Files (x86)\World of Warcraft\_forever_"
         $in = (Read-Host "WoW folder").Trim().Trim('"').TrimEnd('\')
         if (Test-Path -LiteralPath (Join-Path $in "WTF")) { $wow = $in }
         elseif (Test-Path -LiteralPath (Join-Path $in "_forever_\WTF")) { $wow = Join-Path $in "_forever_" }
@@ -169,16 +154,15 @@ function Start-Setup {
 
 # ---------- Sending ----------
 
-function Send-File($file, $label) {
+function Send-File($file) {
     $headers = @{}
     if ($cfg.Token) { $headers["X-Token"] = $cfg.Token }
     # e.g. "1234567#1/Auctionator.lua": which WoW account folder the file came from
-    if (-not $label) { $label = "$($file.Directory.Parent.Name)/$($file.Name)" }
-    $name = [uri]::EscapeDataString($label)
+    $name = [uri]::EscapeDataString("$($file.Directory.Parent.Name)/$($file.Name)")
     $mb = [math]::Round($file.Length / 1MB, 1)
     # When WoW saved the file: the server's Data check page shows it.
     $modified = ([DateTimeOffset]$file.LastWriteTimeUtc).ToUnixTimeSeconds()
-    Say "Sending $($file.Name) ($mb MB, saved $($file.LastWriteTime.ToString('ddd d MMM HH:mm')))..."
+    Say "Sending $($file.Name) ($mb MB, saved by WoW $($file.LastWriteTime.ToString('ddd d MMM HH:mm')))..."
     try {
         # Sent as raw bytes: Auctionator packs its prices as binary data inside the file.
         $r = Invoke-RestMethod -Method Post -Uri "$($cfg.Server)/api/upload?name=$name&modified=$modified" -Headers $headers `
@@ -200,7 +184,7 @@ function Send-File($file, $label) {
             Write-Host "The server wants a password (UPLOAD_TOKEN in its .env file)." -ForegroundColor Yellow
             $cfg.Token = Read-Host "Password"
             Save-Config $cfg
-            return (Send-File $file $label)
+            return (Send-File $file)
         }
         Say "Could not send: $($err.Exception.Message)" "Red"
         if ($detail) { Say "Server says: $detail" "Red" }
@@ -210,122 +194,11 @@ function Send-File($file, $label) {
                 Say "Server moved to $found" "Yellow"
                 $cfg.Server = $found
                 Save-Config $cfg
-                return (Send-File $file $label)
+                return (Send-File $file)
             }
         }
         return $false
     }
-}
-
-# ---------- The AH Ledger addon ----------
-
-# Copies the addon into WoW's AddOns folder, or updates it when this program has a newer one.
-function Install-Addon {
-    if (-not (Test-Path -LiteralPath $AddonFiles)) { return }
-    $target = Join-Path $cfg.WowPath "Interface\AddOns\$AddonName"
-    $changed = $false
-    foreach ($f in @(Get-ChildItem -LiteralPath $AddonFiles -File)) {
-        $dest = Join-Path $target $f.Name
-        if (-not (Test-Path -LiteralPath $dest) -or
-            (Get-FileHash -LiteralPath $dest).Hash -ne (Get-FileHash -LiteralPath $f.FullName).Hash) { $changed = $true }
-    }
-    if (-not $changed) { return }
-    $isNew = -not (Test-Path -LiteralPath $target)
-    try {
-        New-Item -ItemType Directory -Force -Path $target -ErrorAction Stop | Out-Null
-        Copy-Item -Path (Join-Path $AddonFiles "*") -Destination $target -Force -ErrorAction Stop
-        Say "Installed the AH Ledger addon in $target" "Green"
-        if ($isNew) { Say "Restart WoW to load it, then open the auction house." "Yellow" }
-        else { Say "Type /reload in WoW to load the new version." "Yellow" }
-    } catch {
-        Say "Could not install the AH Ledger addon: $($_.Exception.Message)" "Red"
-        Say "Copy the AHLedger folder next to this program into $(Join-Path $cfg.WowPath 'Interface\AddOns') yourself." "Yellow"
-    }
-}
-
-function Get-ScanSources {
-    @(Get-ChildItem -Path (Join-Path $cfg.WowPath "WTF\Account\*\SavedVariables\$AddonName.lua") -File -ErrorAction SilentlyContinue)
-}
-
-# A Lua string as WoW saves it: \" \\ \n and \123 are escapes.
-function Read-LuaString($s) {
-    if ($s.IndexOf('\') -lt 0) { return $s }
-    $out = New-Object System.Text.StringBuilder
-    for ($i = 0; $i -lt $s.Length; $i++) {
-        $c = $s[$i]
-        if ($c -ne [char]'\' -or $i + 1 -ge $s.Length) { [void]$out.Append($c); continue }
-        $i++
-        $n = $s[$i]
-        if ($n -ceq [char]'n') { [void]$out.Append([char]10) }
-        elseif ($n -ceq [char]'t') { [void]$out.Append([char]9) }
-        elseif ([char]::IsDigit($n)) {
-            $digits = [string]$n
-            while ($digits.Length -lt 3 -and $i + 1 -lt $s.Length -and [char]::IsDigit($s[$i + 1])) { $i++; $digits += $s[$i] }
-            [void]$out.Append([char][int]$digits)
-        }
-        else { [void]$out.Append($n) }
-    }
-    return $out.ToString()
-}
-
-# Writes one scan as a CSV file in Documents\AH Ledger\Scans, unless it's there already.
-function Save-Scan($lines) {
-    if ($null -eq $lines -or $lines.Count -lt 2) { return $false }
-    $meta = @{}
-    foreach ($part in ($lines[0] -split ';')) {
-        $kv = $part -split '=', 2
-        if ($kv.Count -eq 2) { $meta[$kv[0]] = $kv[1] }
-    }
-    $fileName = "$($meta['id']) $($meta['realm']) $($meta['faction']).csv"
-    foreach ($c in [IO.Path]::GetInvalidFileNameChars()) { $fileName = $fileName.Replace([string]$c, "_") }
-    $path = Join-Path $ScanFolder $fileName
-    if (Test-Path -LiteralPath $path) { return $false }
-    [IO.File]::WriteAllLines($path, [string[]]$lines, (New-Object System.Text.UTF8Encoding $false))
-    return $true
-}
-
-# The addon keeps its scans in WoW's saved variables (AHLedger.lua), one quoted line each:
-#     "2318,95,240,12,1,\"Light Leather\"", -- [3]
-# A scan starts with a "#AHLedger scan" line and ends at the closing brace.
-function Export-Scans {
-    New-Item -ItemType Directory -Force -Path $ScanFolder | Out-Null
-    $new = 0
-    foreach ($sv in (Get-ScanSources)) {
-        $scan = $null
-        foreach ($line in [IO.File]::ReadAllLines($sv.FullName, [Text.Encoding]::UTF8)) {
-            if ($line -match '^\s*"((?:[^"\\]|\\.)*)"') {
-                $text = Read-LuaString $matches[1]
-                if ($text.StartsWith("#AHLedger scan")) {
-                    if (Save-Scan $scan) { $new++ }
-                    $scan = New-Object System.Collections.Generic.List[string]
-                }
-                if ($null -ne $scan) { $scan.Add($text) }
-            } elseif ($line -match '^\s*\}') {
-                if (Save-Scan $scan) { $new++ }
-                $scan = $null
-            }
-        }
-        if (Save-Scan $scan) { $new++ }
-    }
-    if ($new -gt 0) { Say "$new new scan(s) saved in $ScanFolder" "Green" }
-    return $new
-}
-
-# Sends every scan in the Scans folder that hasn't been sent yet. Returns how many, or -1 on failure.
-function Send-Scans {
-    if (-not (Test-Path -LiteralPath $ScanFolder)) { return 0 }
-    $done = @{}
-    if (Test-Path -LiteralPath $SentList) {
-        foreach ($n in (Get-Content -LiteralPath $SentList)) { $done[$n] = $true }
-    }
-    $count = 0
-    foreach ($f in @(Get-ChildItem -LiteralPath $ScanFolder -Filter "*.csv" -File | Sort-Object Name)) {
-        if ($done.ContainsKey($f.Name)) { continue }
-        if (-not (Send-File $f "scans/$($f.Name)")) { return -1 }
-        Add-Content -LiteralPath $SentList -Value $f.Name
-        $count++
-    }
-    return $count
 }
 
 $retryAt = Get-Date
@@ -343,17 +216,6 @@ function Send-Changed {
             return
         }
     }
-    # Scans from the AH Ledger addon: copy new ones to Documents, then send what's not sent yet.
-    $stamp = ((Get-ScanSources) | ForEach-Object { $_.LastWriteTimeUtc.Ticks } | Measure-Object -Sum).Sum
-    if ($stamp -and $sent["scans"] -ne $stamp) {
-        Start-Sleep -Seconds 3   # let WoW finish writing
-        [void](Export-Scans)
-        $sent["scans"] = $stamp
-    }
-    if ((Send-Scans) -lt 0) {
-        $script:retryAt = (Get-Date).AddSeconds(60)
-        Say "Trying again in a minute."
-    }
 }
 
 # ---------- Main ----------
@@ -370,28 +232,29 @@ if (-not ($cfg.PSObject.Properties.Name -contains "Token")) { $cfg | Add-Member 
 
 Say "Server: $($cfg.Server)"
 Say "WoW:    $($cfg.WowPath)"
-Say "Scans:  $ScanFolder"
-Install-Addon
-
-if ($Scans) {
-    # "Upload scans.cmd": once, then stop.
-    [void](Export-Scans)
-    $n = Send-Scans
-    Write-Host ""
-    if ($n -lt 0) { Say "Not everything was sent. Run Upload scans again when the server is reachable." "Red" }
-    elseif ($n -eq 0) { Say "No new scans to send. In WoW: open the auction house, press Scan, then Save (or /reload)." "Yellow" }
-    else { Say "$n scan(s) sent to the server." "Green" }
-    Write-Host ""
-    Read-Host "Press Enter to close" | Out-Null
-    exit
+# An earlier version installed an AH Ledger scanning addon. It's no longer used: remove it,
+# and its files next to this program. Only folders that hold its AHLedger.toc are touched.
+foreach ($old in (Join-Path $cfg.WowPath "Interface\AddOns\AHLedger"), (Join-Path $PSScriptRoot "AHLedger")) {
+    $toc = Join-Path $old "AHLedger.toc"
+    if (-not (Test-Path -LiteralPath $toc)) { continue }
+    if (-not (Select-String -LiteralPath $toc -SimpleMatch "## Title: AH Ledger" -Quiet)) { continue }
+    try {
+        Remove-Item -LiteralPath $old -Recurse -Force -ErrorAction Stop
+        Say "Removed the old AH Ledger addon: $old" "Yellow"
+    } catch {
+        Say "Could not remove $old ($($_.Exception.Message)). Delete that folder yourself." "Yellow"
+    }
 }
-
-$files = @(Find-PriceFiles $cfg.WowPath) + @(Get-ScanSources)
+$oldCmd = Join-Path $PSScriptRoot "Upload scans.cmd"
+if ((Test-Path -LiteralPath $oldCmd) -and (Select-String -LiteralPath $oldCmd -SimpleMatch "-Scans" -Quiet)) {
+    Remove-Item -LiteralPath $oldCmd -Force -ErrorAction SilentlyContinue
+}
+$files = @(Find-PriceFiles $cfg.WowPath)
 foreach ($f in $files) {
     Say "Watching $($f.Directory.Parent.Name)\$($f.Name), last saved by WoW $($f.LastWriteTime.ToString('ddd d MMM HH:mm'))"
 }
 if ($files.Count -eq 0) {
-    Say "No prices saved yet. In WoW: open the auction house, press Scan in the AH Ledger panel, then Save." "Yellow"
+    Say "No Auctionator.lua in this WoW folder yet. Scan the auction house in WoW and type /reload." "Yellow"
 }
 
 Send-Changed   # anything WoW saved since last time

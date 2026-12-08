@@ -281,42 +281,14 @@ def import_saved_variables(variables, name, size, sha256=None, modified=None, ti
             if "AH Ledger addon" not in notes:
                 notes.append("AH Ledger addon (names)")
 
-        _record_upload(con, name, size, price_rows, item_rows, ", ".join(notes) or "nothing recognised",
-                       sha256, modified, {"houses": summaries, "times": times or []})
+        note = ", ".join(notes) or "nothing recognised"
+        # The same file sent before: WoW hasn't saved a new one since then.
+        same_as = sha256 and con.execute("SELECT MIN(received_at) FROM uploads WHERE sha256 = ?",
+                                         (sha256,)).fetchone()[0]
+        details = {"houses": summaries, "times": times or [], "same_as": same_as or None}
+        con.execute(
+            "INSERT INTO uploads (received_at, name, bytes, price_rows, item_rows, note, sha256, modified, details) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (int(time.time()), name, size, price_rows, item_rows, note, sha256, modified, json.dumps(details)),
+        )
     return {"price_rows": price_rows, "item_rows": item_rows, "sources": notes}
-
-
-def import_scan(scan, name, size, sha256=None, modified=None):
-    """Stores one scan from the AH Ledger addon (see scan.py): each item's cheapest buyout,
-    filed under the hour the scan finished, like an Auctioneer scan."""
-    house, info = scan["house"], scan["info"]
-    hour = scan["finished"] // 3600
-    every = [(house, key, hour, price, qty, 0) for key, price, qty, *_ in scan["rows"]]
-    rows = _filter(house_settings(), house, every, 2)
-    summary = _summary("AH Ledger scan", house, every, None if rows is None else len(rows))
-    auctions = int(info.get("auctions") or 0) if (info.get("auctions") or "").isdigit() else sum(r[3] for r in scan["rows"])
-    note = f"AH Ledger scan, {info.get('realm')} {info.get('faction')}: {len(every):,} items ({auctions:,} auctions), {_day(hour)}"
-    if info.get("complete") == "0":
-        note += ", incomplete"
-    if rows is None:
-        note += ", ignored"
-    with connect() as con:
-        if rows:
-            con.executemany(_UPSERT, rows)
-        scan_info = {k: info.get(k) for k in ("id", "started", "finished", "auctions", "items", "skipped", "complete", "addon")}
-        _record_upload(con, name, size, len(rows or []), 0, note, sha256, modified,
-                       {"houses": [summary], "times": [{"key": "AH Ledger scan", "time": scan["finished"]}],
-                        "scan": scan_info, "bad_lines": scan["bad"]})
-    return {"price_rows": len(rows or []), "item_rows": 0, "sources": [note]}
-
-
-def _record_upload(con, name, size, price_rows, item_rows, note, sha256, modified, details):
-    # The same file sent before: e.g. WoW hasn't saved a new one since then.
-    same_as = sha256 and con.execute("SELECT MIN(received_at) FROM uploads WHERE sha256 = ?",
-                                     (sha256,)).fetchone()[0]
-    details["same_as"] = same_as or None
-    con.execute(
-        "INSERT INTO uploads (received_at, name, bytes, price_rows, item_rows, note, sha256, modified, details) "
-        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
-        (int(time.time()), name, size, price_rows, item_rows, note, sha256, modified, json.dumps(details)),
-    )
