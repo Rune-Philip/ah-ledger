@@ -161,18 +161,22 @@ def _filter(settings, house, rows, hour_at):
     return rows if start is None else [r for r in rows if r[hour_at] >= start]
 
 
-def _summary(source, house, rows, kept):
+def _summary(source, house, rows, kept, unread=0):
     """What one auction house in the uploaded file holds, for the data check.
 
     rows: every price row in the file, (house, item, hour, ...); kept: how many were stored,
-    None if the house is ignored.
+    None if the house is ignored; unread: item entries in the file that couldn't be read.
     """
     out = {"house": house, "source": source, "items": len({r[1] for r in rows}), "rows": len(rows),
-           "kept": kept or 0, "ignored": kept is None}
+           "kept": kept or 0, "ignored": kept is None, "unread": unread}
     if rows:
         last = max(r[2] for r in rows)
+        days = {}                                  # UTC day -> items with a price that day
+        for r in rows:
+            days.setdefault(r[2] // 24, set()).add(r[1])
         out.update(first_hour=min(r[2] for r in rows), last_hour=last,
-                   last_items=sum(1 for r in rows if r[2] == last))   # one row per item and hour
+                   last_items=sum(1 for r in rows if r[2] == last),   # one row per item and hour
+                   per_day=[[d * 24 + 12, len(items)] for d, items in sorted(days.items())[-30:]])
     return out
 
 
@@ -237,10 +241,14 @@ def import_saved_variables(variables, name, size, sha256=None, modified=None, ti
                 notes.append(f"Auctionator {realm}: {items}")
                 summaries.append({"house": realm, "source": "Auctionator", "error": items})
                 continue
-            every = [(realm, text(item), hour, price, qty, 1) for item, hour, price, qty in auctionator.price_rows(items)]
+            unread = []
+            every = [(realm, text(item), hour, price, qty, 1)
+                     for item, hour, price, qty in auctionator.price_rows(items, unread)]
             rows = _filter(settings, realm, every, 2)
-            if every:
-                summaries.append(_summary("Auctionator", realm, every, None if rows is None else len(rows)))
+            if every or unread:
+                summaries.append(_summary("Auctionator", realm, every, None if rows is None else len(rows), len(unread)))
+            if unread:
+                notes.append(f"Auctionator {realm}: {len(unread):,} items could not be read")
             if rows is None:
                 notes.append(f"Auctionator {realm}: ignored")
                 continue

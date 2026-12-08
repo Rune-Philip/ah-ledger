@@ -58,8 +58,10 @@ fresh prices to the server within about 15 seconds. Everything is also logged in
 When it starts, the window shows which `Auctionator.lua` it watches and when WoW last saved it.
 
 Prices stop at an old date? Open **Data check** on the web page. Auctionator only saves prices
-when it scans the auction house (a full scan in Auctionator's tab), and each realm and faction has
-its own auction house in the list at the top.
+when it scans the auction house (a full scan in Auctionator's tab; wait for its "Finished processing"
+chat message before closing the auction house), and each realm and faction has its own auction house
+in the list at the top. Auctionator's file also keeps the prices of every realm and faction you have
+scanned on that WoW account, e.g. a deleted character's; the server keeps each one separate.
 
 ## What you get
 

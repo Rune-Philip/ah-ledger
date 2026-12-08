@@ -292,7 +292,11 @@ const VIEWS = {
     if (fresher) checks.push([false, "Other auction houses", `<a href="#" data-house="${esc(fresher.house)}">${esc(houseName(fresher))}</a>
       has newer prices, up to ${day(fresher.last_hour)}. Auctionator keeps separate prices per realm and faction:
       pick the one you play on in the list at the top.`]);
-    const checked = c.uploads.filter(u => u.details), u = checked[0];
+    const checked = c.uploads.filter(u => u.details);
+    const u = checked.find(x => x.details.houses.some(y => y.house === h.house)) || checked[0];
+    const names = [...new Set(c.uploads.map(x => x.name))];
+    if (names.length > 1) checks.push([null, "Files", `AH Ledger sends ${names.length} different files, one per WoW account folder:
+      ${names.map(esc).join(", ")}. Each holds the prices scanned by the characters on that account.`]);
     if (!u) checks.push([null, "Latest upload", `Uploads from before the data check was added don't say what was in them.
       Start AH Ledger on your gaming PC (or type /reload in WoW) once, then look here again.`]);
     else {
@@ -306,13 +310,20 @@ const VIEWS = {
              If you did, AH Ledger may be watching another WoW folder or account than the one you play on:
              its window shows the folder it watches at the top ("WoW: …").`
           : "AH Ledger sends the file again each time it starts, so this is normal.")]);
-      } else if (checked.length > 1) checks.push([true, "New file?", "Yes, WoW saved a new file since the upload before."]);
+      } else if (checked.some(x => x !== u && x.name === u.name)) checks.push([true, "New file?", "Yes, WoW saved a new file since the upload before."]);
       const f = u.details.houses.find(x => x.house === h.house);
       if (f && f.error) checks.push([false, "In the file", `${esc(h.house)} couldn't be read: ${esc(f.error)}`]);
-      else if (f) checks.push([age(f.last_hour) <= 1, "In the file", `${f.items.toLocaleString()} items for ${esc(h.house)},
+      else if (f && f.last_hour != null) checks.push([age(f.last_hour) <= 1, "In the file", `${f.items.toLocaleString()} items for ${esc(h.house)},
         ${day(f.first_hour)} – ${day(f.last_hour)}. Newest day: ${day(f.last_hour)}, ${f.last_items.toLocaleString()} items.`
         + (f.ignored ? " You set this auction house to be ignored, so none of it was stored." : "")]);
-      else checks.push([false, "In the file", `Nothing for ${esc(h.house)}. It holds: ${u.details.houses.map(x => esc(x.house)).join(", ") || "no prices"}.`]);
+      else if (!f) checks.push([false, "In the file", `Nothing for ${esc(h.house)}. It holds: ${u.details.houses.map(x => esc(x.house)).join(", ") || "no prices"}.`]);
+      if (f && f.unread) checks.push([false, "Unreadable items", `${f.unread.toLocaleString()} items for ${esc(h.house)} are stored in a way
+        the server can't read, so their prices are missing. That is a problem on the server's side.`]);
+      const others = u.details.houses.filter(x => x.house !== h.house && x.last_hour != null);
+      if (others.length) checks.push([null, "Also in this file", `${others.map(x => `${esc(x.house)} (up to ${day(x.last_hour)})`).join(", ")}.
+        Auctionator keeps the prices of every realm and faction you have scanned on this WoW account in the same file,
+        so they come along with every upload, even from a character you deleted. The server keeps each auction house
+        separate, so they don't mix. To drop one: pick it at the top, ⚙, "Ignore this auction house".`]);
       const scan = u.details.times.find(t => /GetAllScan|ReplicateScan/i.test(t.key));
       if (scan) {
         // One time for the whole file (the character you last scanned with), so compare it with the file's newest prices.
@@ -323,11 +334,28 @@ const VIEWS = {
           ? `That is after the newest prices in the file (${day(newest)}), so prices from that scan should be there.
              That points to a problem reading the file, not to your scanning.`
           : fresh || fresher ? "" : `Auctionator only saves prices when it scans the auction house, so there are no newer prices to send.
-             At the auction house, do a full scan in Auctionator's tab; when it's done, type /reload.`)]);
+             At the auction house, do a full scan in Auctionator's tab, wait for its chat message "Finished processing …
+             items", then type /reload. Closing the auction house before that message throws the scan away, but still
+             counts as the last full scan.`)]);
       } else if (!fresh && !fresher) checks.push([null, "Auctionator's last full scan", `The file doesn't say. Auctionator only saves prices when it
         scans the auction house: if you haven't done a full scan since ${day(h.last_hour)}, that's why. At the auction house,
         do a full scan in Auctionator's tab; when it's done, type /reload.`]);
     }
+    // Straight from the latest file of each WoW account folder: items priced per day, per auction house.
+    const latest = [];
+    for (const x of checked) if (!latest.some(y => y.name === x.name)) latest.push(x);
+    const matrix = x => {
+      const hs2 = x.details.houses.filter(y => y.per_day && y.per_day.length);
+      if (!hs2.length) return "";
+      const days = [...new Set(hs2.flatMap(y => y.per_day.map(d => d[0])))].sort((a, b) => b - a).slice(0, 21);
+      const cell = (y, d) => { const v = y.per_day.find(q => q[0] === d); return v ? v[1].toLocaleString() : "–"; };
+      return `<div class="panel" style="margin-bottom:16px"><h3>Inside ${esc(x.name)}, sent ${when(x.received_at)}: items priced per day</h3>
+        <div class="tablewrap"><table class="plain"><thead><tr><th>Day</th>${hs2.map(y => `<th class="num">${esc(y.house)}</th>`).join("")}</tr></thead>
+        <tbody>${days.map(d => `<tr><td>${hourTime(d, true)}</td>${hs2.map(y => `<td class="num">${cell(y, d)}</td>`).join("")}</tr>`).join("")}</tbody></table></div>
+        <p class="hint" style="margin:8px 0 0">Read straight from the file, before anything is stored. Each column is one auction house
+          as Auctionator names it (the realm, usually with the faction). A full scan prices thousands of items; a few dozen
+          means only searches that day.</p></div>`;
+    };
     const mark = ok => ok === true ? `<span class="up">✓</span>` : ok === false ? `<span class="warn">⚠</span>` : `<span class="hint">•</span>`;
     // Every day in the last 60 days of this house, 0 for days without prices.
     const perDay = new Map(c.days.map(d => [d[0], d])), dayHours = [];
@@ -340,6 +368,7 @@ const VIEWS = {
       <p class="hint">Checks that your uploads arrive and what is in them, for the auction house picked at the top.</p>
       <div class="panel checks" style="margin-bottom:16px"><h3>${esc(name)} auction house</h3>
         ${checks.map(([ok, t, x]) => `<div class="row">${mark(ok)}<b>${t}</b><div>${x}</div></div>`).join("")}</div>
+      ${latest.map(matrix).join("")}
       <div class="panel" style="margin-bottom:16px"><h3>Items with a price, per day: ${esc(name)}</h3>
         ${dayHours.length > 1 ? `<div style="position:relative;height:170px"><canvas id="perDay"></canvas></div>` : `<div class="empty">Only one day so far.</div>`}
         <p class="hint" style="margin:8px 0 0">A full scan prices thousands of items. A day with only a few comes from searches;
@@ -358,7 +387,8 @@ const VIEWS = {
         ${c.uploads.map(x => `<tr><td>${when(x.received_at)}</td><td>${esc(x.name)}</td><td class="num">${mb(x.bytes)}</td>
           <td>${x.modified ? when(x.modified) : "–"}</td><td style="white-space:normal">${!x.details ? esc(x.note)
             : (x.details.houses.map(y => y.error ? `${esc(y.house)}: couldn't be read`
-                : `${esc(y.house)}: ${y.items.toLocaleString()} items up to ${day(y.last_hour)}${y.ignored ? " (ignored)" : ""}`).join("<br>") || "no prices")
+                : (y.last_hour != null ? `${esc(y.house)}: ${y.items.toLocaleString()} items up to ${day(y.last_hour)}${y.ignored ? " (ignored)" : ""}` : esc(y.house))
+                  + (y.unread ? ` <span class="warn">(${y.unread.toLocaleString()} unreadable)</span>` : "")).join("<br>") || "no prices")
               + (x.details.same_as && x.details.same_as < x.received_at ? `<br><span class="hint">same file as sent ${when(x.details.same_as)}</span>` : "")}</td></tr>`).join("")}
         </tbody></table></div>
         <p class="hint" style="margin:8px 0 0">"Saved by WoW" needs the newest AH Ledger program on your gaming PC.</p></div>

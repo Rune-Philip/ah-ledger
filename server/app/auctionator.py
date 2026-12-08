@@ -90,11 +90,43 @@ def realms(database):
             yield str(realm), value
 
 
-def price_rows(items):
-    """Yields (item key, hour, daily low, quantity) for every day of every item."""
+def _entry(value):
+    """One item's price table. Some Auctionator versions packed each item into its own CBOR string
+    (and current ones only unpack those for the realm you log in on), so unpack those too."""
+    if isinstance(value, dict):
+        return value
+    if not isinstance(value, str) or not value:
+        return None
+    # The bytes came back as text: Latin-1 from the Lua file, UTF-8 or Latin-1 from the CBOR decoder.
+    for encoding in ("latin-1", "utf-8"):
+        try:
+            raw = value.encode(encoding)
+        except UnicodeEncodeError:
+            continue
+        if raw and (raw[0] >> 5) == 5:            # a CBOR map
+            try:
+                data = cbor.loads(raw)
+            except cbor.CBORError:
+                continue
+            if isinstance(data, dict):
+                return data
+    return None
+
+
+def price_rows(items, unread=None):
+    """Yields (item key, hour, daily low, quantity) for every day of every item.
+
+    unread: a list; item entries that can't be read are appended to it (for the data check).
+    """
     for key, entry in items.items():
-        if not isinstance(entry, dict):
-            continue                              # e.g. "version"
+        if isinstance(entry, (int, float)) or entry is None:
+            continue                              # e.g. "version": 2
+        table = _entry(entry)
+        if table is None:
+            if unread is not None:
+                unread.append(key)
+            continue
+        entry = table
         high, low, avail = _days(entry.get("h")), _days(entry.get("l")), _days(entry.get("a"))
         for day in high.keys() | low.keys():
             prices = [round(p) for p in (high.get(day), low.get(day)) if p is not None and p >= 1]
