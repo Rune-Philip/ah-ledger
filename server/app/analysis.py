@@ -69,13 +69,16 @@ def invalidate():
 
 
 def houses():
-    """Every auction house with prices, plus your settings for it (name, start_hour)."""
+    """Every auction house with prices, plus your settings for it (name, start_hour).
+
+    Newest prices first, so the page opens on the auction house you play on now.
+    """
     settings = db.house_settings()
     with db.connect() as con:
         rows = con.execute(
             """SELECT house, MIN(hour) AS first_hour, MAX(hour) AS last_hour, COUNT(DISTINCT item) AS items,
                       COUNT(DISTINCT hour) AS scans, MAX(daily) AS daily
-               FROM prices GROUP BY house ORDER BY items DESC"""
+               FROM prices GROUP BY house ORDER BY last_hour DESC, items DESC"""
         ).fetchall()
     out = []
     for r in rows:

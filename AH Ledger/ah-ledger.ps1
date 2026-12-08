@@ -97,6 +97,15 @@ function Get-Wow {
       Where-Object { $_.Path -and $_.Path.StartsWith($folder, [StringComparison]::OrdinalIgnoreCase) })
 }
 
+# A WoW running from another folder than the one we watch, e.g. after WoW was moved or reinstalled.
+function Find-OtherWow {
+    $folder = $cfg.WowPath.TrimEnd('\') + '\'
+    Get-Process -ErrorAction SilentlyContinue |
+        Where-Object { $_.ProcessName -like "Wow*" -and $_.Path -and
+                       -not $_.Path.StartsWith($folder, [StringComparison]::OrdinalIgnoreCase) } |
+        ForEach-Object { Split-Path $_.Path } | Select-Object -First 1
+}
+
 # ---------- Settings ----------
 
 function Save-Config($c) {
@@ -151,10 +160,12 @@ function Send-File($file) {
     # e.g. "1234567#1/Auctionator.lua": which WoW account folder the file came from
     $name = [uri]::EscapeDataString("$($file.Directory.Parent.Name)/$($file.Name)")
     $mb = [math]::Round($file.Length / 1MB, 1)
-    Say "Sending $($file.Name) ($mb MB)..."
+    # When WoW saved the file: the server's Data check page shows it.
+    $modified = ([DateTimeOffset]$file.LastWriteTimeUtc).ToUnixTimeSeconds()
+    Say "Sending $($file.Name) ($mb MB, saved by WoW $($file.LastWriteTime.ToString('ddd d MMM HH:mm')))..."
     try {
         # Sent as raw bytes: Auctionator packs its prices as binary data inside the file.
-        $r = Invoke-RestMethod -Method Post -Uri "$($cfg.Server)/api/upload?name=$name" -Headers $headers `
+        $r = Invoke-RestMethod -Method Post -Uri "$($cfg.Server)/api/upload?name=$name&modified=$modified" -Headers $headers `
              -InFile $file.FullName -ContentType "application/octet-stream" -TimeoutSec 300
         $what = ($r.sources -join ", ")
         if (-not $what) { $what = "no prices found in it" }
@@ -221,12 +232,28 @@ if (-not ($cfg.PSObject.Properties.Name -contains "Token")) { $cfg | Add-Member 
 
 Say "Server: $($cfg.Server)"
 Say "WoW:    $($cfg.WowPath)"
+$files = @(Find-PriceFiles $cfg.WowPath)
+foreach ($f in $files) {
+    Say "Watching $($f.Directory.Parent.Name)\$($f.Name), last saved by WoW $($f.LastWriteTime.ToString('ddd d MMM HH:mm'))"
+}
+if ($files.Count -eq 0) {
+    Say "No Auctionator.lua in this WoW folder yet. Scan the auction house in WoW and type /reload." "Yellow"
+}
 
 Send-Changed   # anything WoW saved since last time
 
 if ((Get-Wow).Count -eq 0) {
     Say "Waiting for World of Warcraft to start..."
-    while ((Get-Wow).Count -eq 0) { Start-Sleep -Seconds 5 }
+    $warned = $false
+    while ((Get-Wow).Count -eq 0) {
+        $other = if ($warned) { $null } else { Find-OtherWow }
+        if ($other) {
+            Say "WoW is running from $other, but AH Ledger watches $($cfg.WowPath)." "Yellow"
+            Say "If that is the game you play: close this window, delete config.json next to AH Ledger.cmd and start it again." "Yellow"
+            $warned = $true
+        }
+        Start-Sleep -Seconds 5
+    }
 }
 Say "WoW is running. Prices are sent every time WoW saves them (logout, exit or /reload)." "Cyan"
 while ((Get-Wow).Count -gt 0) {

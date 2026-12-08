@@ -55,6 +55,11 @@ Run it every 5 minutes from cron (`crontab -e`):
 
 WoW only saves when you log out, exit or type `/reload`. After an AH scan, `/reload` gets the
 fresh prices to the server within about 15 seconds. Everything is also logged in `ah-ledger.log`.
+When it starts, the window shows which `Auctionator.lua` it watches and when WoW last saved it.
+
+Prices stop at an old date? Open **Data check** on the web page. Auctionator only saves prices
+when it scans the auction house (a full scan in Auctionator's tab), and each realm and faction has
+its own auction house in the list at the top.
 
 ## What you get
 
@@ -66,7 +71,8 @@ fresh prices to the server within about 15 seconds. Everything is also logged in
 | Vendor flips | Listings cheaper than what a vendor pays |
 | Movers | Strongest price trends of the last one to two weeks, rising and falling |
 | My items | Your watch list (leathers and hides by default) and whether now is a good time to sell |
-| All items | Everything, searchable. Click any row for its price and supply chart |
+| All items | Everything, searchable. Click any row for its price and supply chart, and every stored price |
+| Data check | Whether your prices arrive: each auction house's newest day, items priced per day, what each upload held, whether it was the same file as before, and when Auctionator last did a full scan |
 
 Alerts (ntfy) after each upload with fresh data, at most once per item every 12 hours:
 new deals, and watched items selling 20%+ above usual. Thresholds are in `.env`.

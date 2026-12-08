@@ -50,6 +50,11 @@
   #detail .box { background:var(--panel); border:1px solid var(--line); border-radius:10px; width:min(980px, 100%); max-height:92vh; overflow:auto; padding:18px; }
   #detail .close { float:right; cursor:pointer; color:var(--dim); font-size:20px; }
   .tablewrap { overflow-x:auto; }
+  .warn { color:#f0a03c; }
+  table.plain tbody tr { cursor:default; } table.plain tbody tr:hover { background:none; }
+  .checks .row { display:grid; grid-template-columns:22px 200px 1fr; gap:8px; padding:8px 0; border-bottom:1px solid var(--line); }
+  .checks .row:last-child { border-bottom:none; }
+  .checks .row div { color:var(--dim); max-width:900px; }
 </style>
 </head>
 <body>
@@ -67,9 +72,9 @@
 <script>
 const TABS = [
   ["overview", "Overview"], ["deals", "Deals"], ["raid", "Raid watch"], ["vendor", "Vendor flips"],
-  ["movers", "Movers"], ["watch", "My items"], ["all", "All items"],
+  ["movers", "Movers"], ["watch", "My items"], ["all", "All items"], ["check", "Data check"],
 ];
-let house = "", tab = location.hash.slice(1) || "overview", charts = [], EVENTS = [];
+let house = "", tab = location.hash.slice(1) || "overview", charts = [], EVENTS = [], pickHouse = () => {};
 
 // A tab that loads slowly (big Auctionator files) must not draw over the tab you switched to.
 let showRun = 0;
@@ -274,6 +279,101 @@ const VIEWS = {
     };
     document.getElementById("q").oninput = draw; draw();
   },
+  async check() {
+    const c = await api("check");
+    const h = c.houses.find(x => x.house === c.house);
+    if (!h) return view(`<div class="empty">No prices yet. Start AH Ledger on your gaming PC, then type /reload in WoW.</div>`);
+    const nowHr = c.now / 3600, age = hr => dayNo(nowHr) - dayNo(hr);
+    const ageText = hr => { const a = age(hr); return a <= 0 ? "today" : a === 1 ? "yesterday" : `${a} days ago`; };
+    const name = houseName(h), checks = [];   // [true = fine | false = look at this | null = info, title, html]
+    const fresh = age(h.last_hour) <= 1;
+    checks.push([fresh, "Newest prices", `${day(h.last_hour)} (${ageText(h.last_hour)}), ${h.last_items.toLocaleString()} items priced that day.`]);
+    const fresher = c.houses.find(x => x.house !== h.house && x.last_hour > h.last_hour + 24);
+    if (fresher) checks.push([false, "Other auction houses", `<a href="#" data-house="${esc(fresher.house)}">${esc(houseName(fresher))}</a>
+      has newer prices, up to ${day(fresher.last_hour)}. Auctionator keeps separate prices per realm and faction:
+      pick the one you play on in the list at the top.`]);
+    const checked = c.uploads.filter(u => u.details), u = checked[0];
+    if (!u) checks.push([null, "Latest upload", `Uploads from before the data check was added don't say what was in them.
+      Start AH Ledger on your gaming PC (or type /reload in WoW) once, then look here again.`]);
+    else {
+      checks.push([null, "Latest upload", `${when(u.received_at)}: ${esc(u.name)}, ${mb(u.bytes)}`
+        + (u.modified ? `, saved by WoW ${when(u.modified)}` : "")]);
+      const same = u.details.same_as && u.details.same_as < u.received_at;
+      if (same) {
+        const old = u.received_at - u.details.same_as > 86400;
+        checks.push([!old, "New file?", `No: exactly the same file as the one sent ${when(u.details.same_as)}. ` + (old
+          ? `WoW hasn't saved a new Auctionator file there since. WoW saves it when you log out, exit or type /reload.
+             If you did, AH Ledger may be watching another WoW folder or account than the one you play on:
+             its window shows the folder it watches at the top ("WoW: …").`
+          : "AH Ledger sends the file again each time it starts, so this is normal.")]);
+      } else if (checked.length > 1) checks.push([true, "New file?", "Yes, WoW saved a new file since the upload before."]);
+      const f = u.details.houses.find(x => x.house === h.house);
+      if (f && f.error) checks.push([false, "In the file", `${esc(h.house)} couldn't be read: ${esc(f.error)}`]);
+      else if (f) checks.push([age(f.last_hour) <= 1, "In the file", `${f.items.toLocaleString()} items for ${esc(h.house)},
+        ${day(f.first_hour)} – ${day(f.last_hour)}. Newest day: ${day(f.last_hour)}, ${f.last_items.toLocaleString()} items.`
+        + (f.ignored ? " You set this auction house to be ignored, so none of it was stored." : "")]);
+      else checks.push([false, "In the file", `Nothing for ${esc(h.house)}. It holds: ${u.details.houses.map(x => esc(x.house)).join(", ") || "no prices"}.`]);
+      const scan = u.details.times.find(t => /GetAllScan|ReplicateScan/i.test(t.key));
+      if (scan) {
+        // One time for the whole file (the character you last scanned with), so compare it with the file's newest prices.
+        const newest = Math.max(...u.details.houses.map(x => x.last_hour ?? 0));
+        const later = dayNo(scan.time / 3600) > dayNo(newest);
+        checks.push([later ? false : age(scan.time / 3600) <= 1 ? true : fresher ? null : false, "Auctionator's last full scan",
+          `${when(scan.time)} (${ageText(scan.time / 3600)}). ` + (later
+          ? `That is after the newest prices in the file (${day(newest)}), so prices from that scan should be there.
+             That points to a problem reading the file, not to your scanning.`
+          : fresh || fresher ? "" : `Auctionator only saves prices when it scans the auction house, so there are no newer prices to send.
+             At the auction house, do a full scan in Auctionator's tab; when it's done, type /reload.`)]);
+      } else if (!fresh && !fresher) checks.push([null, "Auctionator's last full scan", `The file doesn't say. Auctionator only saves prices when it
+        scans the auction house: if you haven't done a full scan since ${day(h.last_hour)}, that's why. At the auction house,
+        do a full scan in Auctionator's tab; when it's done, type /reload.`]);
+    }
+    const mark = ok => ok === true ? `<span class="up">✓</span>` : ok === false ? `<span class="warn">⚠</span>` : `<span class="hint">•</span>`;
+    // Every day in the last 60 days of this house, 0 for days without prices.
+    const perDay = new Map(c.days.map(d => [d[0], d])), dayHours = [];
+    if (c.days.length) for (let x = c.days[0][0]; x <= c.days[c.days.length - 1][0]; x += 24) dayHours.push(x);
+    const times = u ? u.details.times : [];
+    const timeName = k => /GetAllScan|ReplicateScan/i.test(k) ? "Auctionator's last full scan"
+      : /BrowseScan/i.test(k) ? "Auctionator's last search"
+      : /POSTING_HISTORY/i.test(k) ? "Your last auction posted with Auctionator" : k;
+    view(`
+      <p class="hint">Checks that your uploads arrive and what is in them, for the auction house picked at the top.</p>
+      <div class="panel checks" style="margin-bottom:16px"><h3>${esc(name)} auction house</h3>
+        ${checks.map(([ok, t, x]) => `<div class="row">${mark(ok)}<b>${t}</b><div>${x}</div></div>`).join("")}</div>
+      <div class="panel" style="margin-bottom:16px"><h3>Items with a price, per day: ${esc(name)}</h3>
+        ${dayHours.length > 1 ? `<div style="position:relative;height:170px"><canvas id="perDay"></canvas></div>` : `<div class="empty">Only one day so far.</div>`}
+        <p class="hint" style="margin:8px 0 0">A full scan prices thousands of items. A day with only a few comes from searches;
+          a day without a bar had no scan.</p></div>
+      <div class="panel" style="margin-bottom:16px"><h3>Auction houses</h3><div class="tablewrap"><table class="plain">
+        <thead><tr><th>Name</th><th>Auctionator's name</th><th>Prices from</th><th>Newest</th><th class="num">Days</th>
+          <th class="num">Items</th><th class="num">Items on newest day</th><th>Setting</th></tr></thead><tbody>
+        ${c.houses.map(x => `<tr><td><a href="#" data-house="${esc(x.house)}">${esc(houseName(x))}</a></td><td>${esc(x.house)}</td>
+          <td>${day(x.first_hour)}</td><td class="${age(x.last_hour) > 1 ? "warn" : ""}">${day(x.last_hour)}</td>
+          <td class="num">${x.days}</td><td class="num">${x.items.toLocaleString()}</td><td class="num">${x.last_items.toLocaleString()}</td>
+          <td>${x.start_hour != null ? `from ${day(x.start_hour)}` : ""}</td></tr>`).join("")}
+        ${c.hidden.map(x => `<tr><td>${esc(x.name || x.house)}</td><td>${esc(x.house)}</td><td colspan="5"></td><td>ignored</td></tr>`).join("")}
+        </tbody></table></div></div>
+      <div class="panel" style="margin-bottom:16px"><h3>Recent uploads</h3><div class="tablewrap"><table class="plain">
+        <thead><tr><th>Received</th><th>File</th><th class="num">Size</th><th>Saved by WoW</th><th>What was in it</th></tr></thead><tbody>
+        ${c.uploads.map(x => `<tr><td>${when(x.received_at)}</td><td>${esc(x.name)}</td><td class="num">${mb(x.bytes)}</td>
+          <td>${x.modified ? when(x.modified) : "–"}</td><td style="white-space:normal">${!x.details ? esc(x.note)
+            : (x.details.houses.map(y => y.error ? `${esc(y.house)}: couldn't be read`
+                : `${esc(y.house)}: ${y.items.toLocaleString()} items up to ${day(y.last_hour)}${y.ignored ? " (ignored)" : ""}`).join("<br>") || "no prices")
+              + (x.details.same_as && x.details.same_as < x.received_at ? `<br><span class="hint">same file as sent ${when(x.details.same_as)}</span>` : "")}</td></tr>`).join("")}
+        </tbody></table></div>
+        <p class="hint" style="margin:8px 0 0">"Saved by WoW" needs the newest AH Ledger program on your gaming PC.</p></div>
+      ${times.length ? `<div class="panel" style="margin-bottom:16px"><h3>Times saved in the latest file</h3><table class="plain"><tbody>
+        ${times.map(t => `<tr><td>${esc(timeName(t.key))}</td><td>${when(t.time)}</td></tr>`).join("")}</tbody></table></div>` : ""}
+      <p class="hint">Auctionator numbers its days from 1 January 2020 and keeps one price per item per day (the day's lowest);
+        the server files each day under noon UTC.</p>`);
+    document.querySelectorAll("[data-house]").forEach(a => a.onclick = e => { e.preventDefault(); pickHouse(a.dataset.house); });
+    if (dayHours.length > 1) charts.push(new Chart(document.getElementById("perDay"), {
+      type: "bar",
+      data: { labels: dayHours.map(x => day(x)), datasets: [{ data: dayHours.map(x => perDay.get(x)?.[1] ?? 0), backgroundColor: "#f2c14e" }] },
+      options: { maintainAspectRatio: false, animation: false, plugins: { legend: { display: false }, eventLines: { hours: dayHours } },
+                 scales: { x: { ticks: { maxTicksLimit: 15 } }, y: { beginAtZero: true } } },
+    }));
+  },
 };
 
 function view(html) { destroyCharts(); document.getElementById("view").innerHTML = html; }
@@ -293,7 +393,11 @@ async function openItem(it) {
       <div class="card"><b>${money(s.forecast24)}</b><span>rough forecast, 24h</span></div>
       <div class="card"><b>${money(s.vendor)}</b><span>vendor pays</span></div>
     </div>
-    <canvas id="itemChart" height="120"></canvas>`;
+    <canvas id="itemChart" height="120"></canvas>
+    <details style="margin-top:14px"><summary class="hint" style="cursor:pointer;margin:0">Every stored price (${h.length})</summary>
+      <table class="plain"><thead><tr><th>${s.daily ? "Day" : "Scan"}</th><th class="num">Cheapest listing</th><th class="num">Listed</th></tr></thead>
+      <tbody>${h.slice().reverse().map(p => `<tr><td>${hourTime(p.hour, p.daily)}</td><td class="num">${money(p.min_price)}</td>
+        <td class="num">${p.quantity.toLocaleString()}</td></tr>`).join("")}</tbody></table></details>`;
   document.getElementById("detail").style.display = "flex";
   const top = Math.max(...h.map(p => p.min_price), 1);
   const [unit, div] = top >= 10000 ? ["gold", 10000] : top >= 100 ? ["silver", 100] : ["copper", 1];
@@ -328,6 +432,9 @@ async function show(name) {
 // Auctionator's file brings its whole history, so one upload can hold many days: show which.
 const day = hr => new Date(hr * 3600e3).toLocaleDateString([], { day: "numeric", month: "short" });
 const isoDay = hr => new Date(hr * 3600e3).toISOString().slice(0, 10);
+const dayNo = hr => { const d = new Date(hr * 3600e3); return Math.floor((d.getTime() - d.getTimezoneOffset() * 60e3) / 864e5); };   // local calendar day
+const when = t => new Date(t * 1000).toLocaleString([], { weekday: "short", day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" });
+const mb = b => `${(b / 1048576).toFixed(1)} MB`;
 const houseName = h => h.name || h.house.replace("-", " · ");
 
 // Changes need the server's password if UPLOAD_TOKEN is set in its .env file. This browser remembers it.
@@ -409,15 +516,24 @@ async function start() {
   document.querySelectorAll("nav button").forEach(b => b.onclick = () => show(b.dataset.t));
   const hs = await fetch("/api/houses").then(r => r.json());
   const sel = document.getElementById("house");
-  sel.innerHTML = hs.map(h => `<option value="${esc(h.house)}">${esc(houseName(h))} AH</option>`).join("");
+  // Newest prices first, each with its newest day, so a stale auction house is easy to spot.
+  sel.innerHTML = hs.map(h => `<option value="${esc(h.house)}">${esc(houseName(h))} AH · up to ${day(h.last_hour)}</option>`).join("");
   const saved = localStorage.getItem("house");
   house = hs.some(h => h.house === saved) ? saved : hs[0]?.house || "";
   sel.value = house;
-  sel.onchange = () => { house = sel.value; localStorage.setItem("house", house); meta(); show(tab); };
-  const meta = () => { const h = hs.find(x => x.house === house);
-    document.getElementById("meta").textContent = !h ? "No data yet"
-      : `${h.items.toLocaleString()} items · ${h.scans} ${h.daily ? "days" : "scan hours"} of prices, `
-        + (day(h.first_hour) === day(h.last_hour) ? day(h.last_hour) : `${day(h.first_hour)} – ${day(h.last_hour)}`); };
+  pickHouse = h => { house = h; sel.value = h; localStorage.setItem("house", h); meta(); show(tab); };
+  sel.onchange = () => pickHouse(sel.value);
+  const meta = () => {
+    const h = hs.find(x => x.house === house), el = document.getElementById("meta");
+    if (!h) { el.textContent = "No data yet"; return; }
+    const age = dayNo(Date.now() / 3600e3) - dayNo(h.last_hour);
+    const fresher = hs.find(x => x.house !== h.house && x.last_hour > h.last_hour + 24);
+    el.innerHTML = esc(`${h.items.toLocaleString()} items · ${h.scans} ${h.daily ? "days" : "scan hours"} of prices, `
+        + (day(h.first_hour) === day(h.last_hour) ? day(h.last_hour) : `${day(h.first_hour)} – ${day(h.last_hour)}`))
+      + (fresher ? ` · <a href="#" id="toFresher" class="warn">⚠ newer prices in ${esc(houseName(fresher))}, up to ${day(fresher.last_hour)}</a>`
+         : age >= 2 ? ` · <a href="#check" class="warn">⚠ newest prices are ${age} days old</a>` : "");
+    if (fresher) document.getElementById("toFresher").onclick = e => { e.preventDefault(); pickHouse(fresher.house); };
+  };
   meta();
   const gear = document.getElementById("manageHouse");
   gear.style.display = "";

@@ -1,4 +1,5 @@
 import datetime
+import hashlib
 import hmac
 import logging
 import os
@@ -10,7 +11,7 @@ from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
-from . import analysis, db, itemdb, notify, raid
+from . import analysis, datacheck, db, itemdb, notify, raid
 from .lua_parser import LuaParseError, parse_saved_variables
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
@@ -68,23 +69,26 @@ def check_token(x_token):
 
 
 @app.post("/api/upload")
-async def upload(request: Request, name: str = "upload.lua", x_token: str = Header(default="")):
+async def upload(request: Request, name: str = "upload.lua", modified: int = 0,
+                 x_token: str = Header(default="")):
+    """modified: when WoW saved the file (Unix time). Newer uploaders send it."""
     check_token(x_token)
     body = await request.body()
     if len(body) > MAX_UPLOAD:
         raise HTTPException(413, "File too large")
     # A big Auctionator file takes a few seconds to read: do it off the web server's main loop.
-    return await run_in_threadpool(_process_upload, body, name)
+    return await run_in_threadpool(_process_upload, body, name, modified)
 
 
-def _process_upload(body, name):
+def _process_upload(body, name, modified=0):
     started = time.time()
     try:
         # Latin-1 keeps every byte as it is: Auctionator stores binary data inside Lua strings.
         variables = parse_saved_variables(body.decode("latin-1"))
     except LuaParseError as e:
         raise HTTPException(400, f"Could not read {name}: {e}") from e
-    result = db.import_saved_variables(variables, name, len(body))
+    result = db.import_saved_variables(variables, name, len(body), hashlib.sha256(body).hexdigest(),
+                                       modified if modified > 0 else None, datacheck.file_times(variables))
     analysis.invalidate()
     log.info("upload %s (%.1fs): %s", name, time.time() - started, result)
     try:
@@ -93,6 +97,12 @@ def _process_upload(body, name):
         log.exception("alerts failed after upload %s", name)
     itemdb.lookup_in_background(analysis.invalidate)
     return result
+
+
+@app.get("/api/check")
+def check(house: str = ""):
+    """Data check: each auction house's newest prices, prices per day, and what recent uploads held."""
+    return datacheck.report(house)
 
 
 @app.get("/api/houses")

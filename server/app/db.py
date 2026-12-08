@@ -1,3 +1,5 @@
+import datetime
+import json
 import os
 import sqlite3
 import time
@@ -55,9 +57,14 @@ CREATE TABLE IF NOT EXISTS alerts_sent (
 CREATE TABLE IF NOT EXISTS uploads (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     received_at INTEGER, name TEXT, bytes INTEGER,
-    price_rows INTEGER, item_rows INTEGER, note TEXT
+    price_rows INTEGER, item_rows INTEGER, note TEXT,
+    sha256   TEXT,      -- the file's checksum: the same file sent again has the same one
+    modified INTEGER,   -- when WoW saved the file (Unix time), if the uploader says
+    details  TEXT       -- JSON: what was in the file per auction house, and times found in it
 );
 """
+
+UPLOAD_COLUMNS = {"sha256": "TEXT", "modified": "INTEGER", "details": "TEXT"}   # added for the data check
 
 
 def connect():
@@ -79,6 +86,10 @@ def init():
         for column in ("item_level", "fire_res"):  # added for Raid watch
             if cols and column not in cols:
                 con.execute(f"ALTER TABLE items ADD COLUMN {column} INTEGER")
+        cols = {r["name"] for r in con.execute("PRAGMA table_info(uploads)")}
+        for column, kind in UPLOAD_COLUMNS.items():
+            if cols and column not in cols:
+                con.execute(f"ALTER TABLE uploads ADD COLUMN {column} {kind}")
         con.executescript(SCHEMA)
 
 
@@ -150,6 +161,26 @@ def _filter(settings, house, rows, hour_at):
     return rows if start is None else [r for r in rows if r[hour_at] >= start]
 
 
+def _summary(source, house, rows, kept):
+    """What one auction house in the uploaded file holds, for the data check.
+
+    rows: every price row in the file, (house, item, hour, ...); kept: how many were stored,
+    None if the house is ignored.
+    """
+    out = {"house": house, "source": source, "items": len({r[1] for r in rows}), "rows": len(rows),
+           "kept": kept or 0, "ignored": kept is None}
+    if rows:
+        last = max(r[2] for r in rows)
+        out.update(first_hour=min(r[2] for r in rows), last_hour=last,
+                   last_items=sum(1 for r in rows if r[2] == last))   # one row per item and hour
+    return out
+
+
+def _day(hour):
+    d = datetime.datetime.fromtimestamp(hour * 3600, datetime.timezone.utc)
+    return f"{d.day} {d:%b}"
+
+
 def _price_rows(house_data):
     """Auctioneer layout: {hour: {"price": {item: copper}, "count": {item: qty}}}."""
     for hour, slot in house_data.items():
@@ -164,11 +195,16 @@ def _price_rows(house_data):
             yield int(hour), str(item), int(price), int(qty or 0)
 
 
-def import_saved_variables(variables, name, size):
-    """Stores everything we understand from one parsed SavedVariables file."""
+def import_saved_variables(variables, name, size, sha256=None, modified=None, times=None):
+    """Stores everything we understand from one parsed SavedVariables file.
+
+    sha256, modified (when WoW saved the file) and times (times found inside it) are kept
+    with the upload for the data check.
+    """
     price_rows = 0
     item_rows = 0
     notes = []
+    summaries = []
 
     sources = []
     if isinstance(variables.get("AuctioneerStatsOverTimeData"), dict):
@@ -185,8 +221,10 @@ def import_saved_variables(variables, name, size):
                 if not isinstance(house_data, dict):
                     continue
                 house = text(str(house))
-                rows = _filter(settings, house, [(house, text(item), hour, price, qty, 0)
-                                                 for hour, item, price, qty in _price_rows(house_data)], 2)
+                every = [(house, text(item), hour, price, qty, 0) for hour, item, price, qty in _price_rows(house_data)]
+                rows = _filter(settings, house, every, 2)
+                if every:
+                    summaries.append(_summary(source, house, every, None if rows is None else len(rows)))
                 if rows is None:
                     continue
                 con.executemany(_UPSERT, rows)
@@ -197,9 +235,12 @@ def import_saved_variables(variables, name, size):
             realm = text(realm)
             if isinstance(items, str):                       # couldn't unpack this realm
                 notes.append(f"Auctionator {realm}: {items}")
+                summaries.append({"house": realm, "source": "Auctionator", "error": items})
                 continue
-            rows = _filter(settings, realm, [(realm, text(item), hour, price, qty, 1)
-                                             for item, hour, price, qty in auctionator.price_rows(items)], 2)
+            every = [(realm, text(item), hour, price, qty, 1) for item, hour, price, qty in auctionator.price_rows(items)]
+            rows = _filter(settings, realm, every, 2)
+            if every:
+                summaries.append(_summary("Auctionator", realm, every, None if rows is None else len(rows)))
             if rows is None:
                 notes.append(f"Auctionator {realm}: ignored")
                 continue
@@ -207,7 +248,9 @@ def import_saved_variables(variables, name, size):
                 continue
             con.executemany(_UPSERT, rows)
             price_rows += len(rows)
-            notes.append(f"Auctionator {realm}: {len({r[1] for r in rows}):,} items")
+            # The newest day shows right away (in the uploader's window too) whether the file is fresh.
+            notes.append(f"Auctionator {realm}: {len({r[1] for r in rows}):,} items, "
+                         f"newest {_day(max(r[2] for r in rows))}")
 
         if isinstance(bridge, dict) and isinstance(bridge.get("items"), dict):
             rows = []
@@ -231,8 +274,13 @@ def import_saved_variables(variables, name, size):
                 notes.append("AH Ledger addon (names)")
 
         note = ", ".join(notes) or "nothing recognised"
+        # The same file sent before: WoW hasn't saved a new one since then.
+        same_as = sha256 and con.execute("SELECT MIN(received_at) FROM uploads WHERE sha256 = ?",
+                                         (sha256,)).fetchone()[0]
+        details = {"houses": summaries, "times": times or [], "same_as": same_as or None}
         con.execute(
-            "INSERT INTO uploads (received_at, name, bytes, price_rows, item_rows, note) VALUES (?, ?, ?, ?, ?, ?)",
-            (int(time.time()), name, size, price_rows, item_rows, note),
+            "INSERT INTO uploads (received_at, name, bytes, price_rows, item_rows, note, sha256, modified, details) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (int(time.time()), name, size, price_rows, item_rows, note, sha256, modified, json.dumps(details)),
         )
     return {"price_rows": price_rows, "item_rows": item_rows, "sources": notes}
