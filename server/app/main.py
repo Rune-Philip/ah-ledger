@@ -153,6 +153,20 @@ def house_start(house: str, date: str = "", x_token: str = Header(default="")):
     return {"deleted_rows": rows}
 
 
+@app.post("/api/house/archive")
+def house_archive(house: str, name: str = "", x_token: str = Header(default="")):
+    """Moves every price of an auction house into a separate archive that uploads never change,
+    e.g. "Alliance Old Data". The auction house then starts again after the newest moved day,
+    so older days stay out of future uploads and newer prices come in as usual."""
+    check_token(x_token)
+    key, rows = db.archive_house(house, name.strip()[:60])
+    if key is None:
+        raise HTTPException(404, f"{house} has no prices to archive")
+    analysis.invalidate()
+    log.info("house %s: %d prices moved to archive %s", house, rows, key)
+    return {"archive": key, "moved_rows": rows}
+
+
 @app.post("/api/house/hidden")
 def house_hidden(house: str, hidden: bool = True, x_token: str = Header(default="")):
     """Ignores an auction house: deletes its prices and skips it in future uploads.

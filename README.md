@@ -56,6 +56,8 @@ Run it every 5 minutes from cron (`crontab -e`):
 WoW only saves when you log out, exit or type `/reload`. After an AH scan, `/reload` gets the
 fresh prices to the server within about 15 seconds. Everything is also logged in `ah-ledger.log`.
 When it starts, the window shows which `Auctionator.lua` it watches and when WoW last saved it.
+It also looks in every WoW Forever folder on the PC (WoW can be installed twice) and watches the one
+WoW saved prices in most recently, or the one WoW runs from.
 
 Prices stop at an old date? Open **Data check** on the web page. Auctionator only saves prices
 when it scans the auction house (a full scan in Auctionator's tab; wait for its "Finished processing"
@@ -84,6 +86,9 @@ The ⚙ button next to the auction house list manages the selected auction house
   the faction added, so "PvP" alone doesn't say which side it is.
 - **Only keep prices from a day on**, e.g. the day you started your current character, if another
   faction's prices got in before that.
+- **Move to archive**: moves all its prices into a separate entry, e.g. "Alliance Old Data", that
+  uploads never change. The auction house then starts again empty: the archived days stay out
+  when Auctionator sends them again, and newer prices come in as usual.
 - **Ignore** it: deletes its prices and skips it in future uploads, e.g. for a deleted character or
   test data. Ignored auction houses are listed there and can be brought back.
 

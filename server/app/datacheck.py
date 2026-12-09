@@ -58,7 +58,7 @@ def report(house=""):
             h["last_items"] = con.execute("SELECT COUNT(*) FROM prices WHERE house = ? AND hour = ?",
                                           (h["house"], h["last_hour"])).fetchone()[0]
             s = settings.get(h["house"]) or {}
-            h["name"], h["start_hour"] = s.get("name"), s.get("start_hour")
+            h["name"], h["start_hour"], h["archive_of"] = s.get("name"), s.get("start_hour"), s.get("archive_of")
         if not house and houses:
             house = houses[0]["house"]
         # Items with a price per day (UTC) over the house's last 60 days: gaps are days without a scan.

@@ -46,7 +46,8 @@ CREATE TABLE IF NOT EXISTS house_settings (
     house      TEXT PRIMARY KEY,
     name       TEXT,                        -- your own name, e.g. "PvP Horde" for Auctionator's "PvP"
     hidden     INTEGER NOT NULL DEFAULT 0,  -- 1 = ignored: prices deleted, uploads skip it
-    start_hour INTEGER                      -- prices before this are deleted and skipped
+    start_hour INTEGER,                     -- prices before this are deleted and skipped
+    archive_of TEXT                         -- set for an archive: the auction house its prices came from
 );
 
 CREATE TABLE IF NOT EXISTS alerts_sent (
@@ -86,6 +87,9 @@ def init():
         for column in ("item_level", "fire_res"):  # added for Raid watch
             if cols and column not in cols:
                 con.execute(f"ALTER TABLE items ADD COLUMN {column} INTEGER")
+        cols = {r["name"] for r in con.execute("PRAGMA table_info(house_settings)")}
+        if cols and "archive_of" not in cols:  # added for archives
+            con.execute("ALTER TABLE house_settings ADD COLUMN archive_of TEXT")
         cols = {r["name"] for r in con.execute("PRAGMA table_info(uploads)")}
         for column, kind in UPLOAD_COLUMNS.items():
             if cols and column not in cols:
@@ -114,7 +118,35 @@ def delete_house(house):
     with connect() as con:
         n = con.execute("DELETE FROM prices WHERE house = ?", (house,)).rowcount
         con.execute("DELETE FROM alerts_sent WHERE house = ?", (house,))
+        # An archive is gone for good once its prices are: no upload brings them back.
+        con.execute("DELETE FROM house_settings WHERE house = ? AND archive_of IS NOT NULL", (house,))
     return n
+
+
+def archive_house(house, name):
+    """Moves every stored price of an auction house into a new, separate auction house that
+    uploads never change (an archive), e.g. "Alliance Old Data" for a deleted character.
+
+    The auction house itself starts again after the newest moved price: those days stay out
+    when Auctionator's file sends them again, and newer prices keep coming in as usual.
+    Returns (the archive's key, prices moved), or (None, 0) if the house has no prices.
+    """
+    with connect() as con:
+        last = con.execute("SELECT MAX(hour) FROM prices WHERE house = ?", (house,)).fetchone()[0]
+        if last is None:
+            return None, 0
+        base = f"{house} archive {datetime.datetime.fromtimestamp(last * 3600, datetime.timezone.utc):%Y-%m-%d}"
+        key, n = base, 2
+        while (con.execute("SELECT 1 FROM prices WHERE house = ? LIMIT 1", (key,)).fetchone()
+               or con.execute("SELECT 1 FROM house_settings WHERE house = ?", (key,)).fetchone()):
+            key, n = f"{base} ({n})", n + 1
+        moved = con.execute("UPDATE prices SET house = ? WHERE house = ?", (key, house)).rowcount
+        con.execute("UPDATE alerts_sent SET house = ? WHERE house = ?", (key, house))
+        _set(con, key, "name", name or None)
+        _set(con, key, "archive_of", house)
+        start = con.execute("SELECT start_hour FROM house_settings WHERE house = ?", (house,)).fetchone()
+        _set(con, house, "start_hour", max(last + 1, (start and start[0]) or 0))
+    return key, moved
 
 
 def house_settings():
@@ -253,6 +285,8 @@ def import_saved_variables(variables, name, size, sha256=None, modified=None, ti
                 notes.append(f"Auctionator {realm}: ignored")
                 continue
             if not rows:
+                if every:          # all from before the start you set, e.g. after moving them to an archive
+                    notes.append(f"Auctionator {realm}: nothing new, newest {_day(max(r[2] for r in every))}")
                 continue
             con.executemany(_UPSERT, rows)
             price_rows += len(rows)

@@ -60,8 +60,8 @@ function Find-PriceFiles($wowPath) {
     })
 }
 
-# Returns the game folder that has a price file, e.g. ...\World of Warcraft\_forever_
-function Find-WowFolder {
+# Folders WoW may be installed in.
+function Get-WowRoots {
     $roots = New-Object System.Collections.Generic.List[string]
     foreach ($key in 'HKLM:\SOFTWARE\WOW6432Node\Blizzard Entertainment\World of Warcraft',
                      'HKLM:\SOFTWARE\Blizzard Entertainment\World of Warcraft') {
@@ -77,6 +77,12 @@ function Find-WowFolder {
             $roots.Add((Join-Path $drive.Root $sub))
         }
     }
+    return $roots
+}
+
+# Returns the game folder that has a price file, e.g. ...\World of Warcraft\_forever_
+function Find-WowFolder {
+    $roots = @(Get-WowRoots)
     foreach ($game in "_forever_", "_*_") {
         foreach ($root in $roots) {
             if (-not (Test-Path -LiteralPath $root)) { continue }
@@ -88,6 +94,27 @@ function Find-WowFolder {
         }
     }
     return $null
+}
+
+# The folder set up, plus every WoW Forever folder on this PC (WoW can be installed more than once).
+function Find-GameFolders {
+    $seen = @{}
+    $out = New-Object System.Collections.Generic.List[string]
+    foreach ($g in @($cfg.WowPath) + @(Get-WowRoots | ForEach-Object { "$($_.TrimEnd('\'))\_forever_" })) {
+        if (-not $g) { continue }
+        $g = $g.TrimEnd('\')
+        if ($seen.ContainsKey($g)) { continue }
+        $seen[$g] = $true
+        if (Test-Path -LiteralPath "$g\WTF") { $out.Add($g) }
+    }
+    return $out
+}
+
+# Watch another game folder from now on.
+function Switch-WowFolder($game, $why) {
+    Say "$why Watching $game from now on." "Yellow"
+    $cfg.WowPath = $game
+    Save-Config $cfg
 }
 
 # WoW = any program running from the game folder, whatever the game's .exe is called.
@@ -249,6 +276,19 @@ $oldCmd = Join-Path $PSScriptRoot "Upload scans.cmd"
 if ((Test-Path -LiteralPath $oldCmd) -and (Select-String -LiteralPath $oldCmd -SimpleMatch "-Scans" -Quiet)) {
     Remove-Item -LiteralPath $oldCmd -Force -ErrorAction SilentlyContinue
 }
+# Your prices may be saved in another WoW folder than the one set up, e.g. when WoW is installed
+# twice: list every price file found, and watch the folder WoW saved one in most recently.
+$all = @(foreach ($g in (Find-GameFolders)) { Find-PriceFiles $g }) | Sort-Object LastWriteTimeUtc -Descending
+if (@($all).Count -gt 1) {
+    foreach ($f in $all) { Say "Found $($f.FullName), saved by WoW $($f.LastWriteTime.ToString('ddd d MMM HH:mm'))" }
+}
+$newest = @($all) | Select-Object -First 1
+if ($newest) {
+    $game = $newest.Directory.Parent.Parent.Parent.Parent.FullName
+    if ($game.TrimEnd('\') -ne $cfg.WowPath.TrimEnd('\')) {
+        Switch-WowFolder $game "WoW saved prices more recently in another folder."
+    }
+}
 $files = @(Find-PriceFiles $cfg.WowPath)
 foreach ($f in $files) {
     Say "Watching $($f.Directory.Parent.Name)\$($f.Name), last saved by WoW $($f.LastWriteTime.ToString('ddd d MMM HH:mm'))"
@@ -264,6 +304,12 @@ if ((Get-Wow).Count -eq 0) {
     $warned = $false
     while ((Get-Wow).Count -eq 0) {
         $other = if ($warned) { $null } else { Find-OtherWow }
+        # WoW Forever running from another folder (e.g. a second install): that's where you play.
+        if ($other -and (Split-Path $other -Leaf) -eq "_forever_" -and (Test-Path -LiteralPath (Join-Path $other "WTF"))) {
+            Switch-WowFolder $other "WoW is running from another folder."
+            Send-Changed
+            break
+        }
         if ($other) {
             Say "WoW is running from $other, but AH Ledger watches $($cfg.WowPath)." "Yellow"
             Say "If that is the game you play: close this window, delete config.json next to AH Ledger.cmd and start it again." "Yellow"

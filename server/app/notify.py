@@ -71,7 +71,7 @@ def after_upload():
     sell_above = analysis.env_float("SELL_SIGNAL", 0.20)
     for h in analysis.houses():
         house = h["house"]
-        if not analysis.house_is_fresh(house):
+        if h.get("archive_of") or not analysis.house_is_fresh(house):   # archives never get new prices
             continue
         where = h.get("name") or house.split("-", 1)[-1]
         with db.connect() as con:

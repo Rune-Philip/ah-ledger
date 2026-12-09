@@ -287,17 +287,20 @@ const VIEWS = {
     const ageText = hr => { const a = age(hr); return a <= 0 ? "today" : a === 1 ? "yesterday" : `${a} days ago`; };
     const name = houseName(h), checks = [];   // [true = fine | false = look at this | null = info, title, html]
     const fresh = age(h.last_hour) <= 1;
-    checks.push([fresh, "Newest prices", `${day(h.last_hour)} (${ageText(h.last_hour)}), ${h.last_items.toLocaleString()} items priced that day.`]);
-    const fresher = c.houses.find(x => x.house !== h.house && x.last_hour > h.last_hour + 24);
+    checks.push(h.archive_of ? [null, "Archive", `The prices of ${esc(h.archive_of)} from ${day(h.first_hour)} to ${day(h.last_hour)},
+        moved here with ⚙ "Move to archive". Uploads never change them.`]
+      : [fresh, "Newest prices", `${day(h.last_hour)} (${ageText(h.last_hour)}), ${h.last_items.toLocaleString()} items priced that day.`]);
+    const fresher = !h.archive_of && c.houses.find(x => x.house !== h.house && x.last_hour > h.last_hour + 24);
     if (fresher) checks.push([false, "Other auction houses", `<a href="#" data-house="${esc(fresher.house)}">${esc(houseName(fresher))}</a>
       has newer prices, up to ${day(fresher.last_hour)}. Auctionator keeps separate prices per realm and faction:
       pick the one you play on in the list at the top.`]);
     const checked = c.uploads.filter(u => u.details);
-    const u = checked.find(x => x.details.houses.some(y => y.house === h.house)) || checked[0];
+    const u = h.archive_of ? null : checked.find(x => x.details.houses.some(y => y.house === h.house)) || checked[0];
     const names = [...new Set(c.uploads.map(x => x.name))];
     if (names.length > 1) checks.push([null, "Files", `AH Ledger sends ${names.length} different files, one per WoW account folder:
       ${names.map(esc).join(", ")}. Each holds the prices scanned by the characters on that account.`]);
-    if (!u) checks.push([null, "Latest upload", `Uploads from before the data check was added don't say what was in them.
+    if (h.archive_of) { /* an archive gets no uploads */ }
+    else if (!u) checks.push([null, "Latest upload", `Uploads from before the data check was added don't say what was in them.
       Start AH Ledger on your gaming PC (or type /reload in WoW) once, then look here again.`]);
     else {
       checks.push([null, "Latest upload", `${when(u.received_at)}: ${esc(u.name)}, ${mb(u.bytes)}`
@@ -487,14 +490,23 @@ async function manageHouse(h) {
   const hidden = await fetch("/api/houses/hidden").then(r => r.json());
   if (!h) h = null;
   const name = h ? houseName(h) : "";
-  document.getElementById("detailBody").innerHTML = (!h ? `<h2 style="margin:0 0 6px">Auction houses</h2>` : `
+  document.getElementById("detailBody").innerHTML = (!h ? `<h2 style="margin:0 0 6px">Auction houses</h2>` : h.archive_of ? `
+    <h2 style="margin:0 0 6px">${esc(name)}</h2>
+    <p class="hint">An archive: the prices of <b>${esc(h.archive_of)}</b> from ${day(h.first_hour)} to ${day(h.last_hour)},
+      ${h.items.toLocaleString()} items. Uploads never change it.</p>
+    <div class="form">
+      <label>Name shown on this page
+        <input id="mName" value="${esc(h.name || "")}" placeholder="e.g. Alliance Old Data"></label>
+      <button class="btn" id="mSave">Save name</button>
+    </div>
+    <div class="form"><button class="btn danger" id="mDelete">Delete this archive</button></div>` : `
     <h2 style="margin:0 0 6px">${esc(name)} auction house</h2>
     <p class="hint">Auctionator calls it <b>${esc(h.house)}</b>. Prices from ${day(h.first_hour)} to ${day(h.last_hour)}
       (${h.scans} ${h.daily ? "days" : "scan hours"}), ${h.items.toLocaleString()} items.
       These settings also apply to every future upload, since Auctionator keeps sending its old data.</p>
     <div class="form">
       <label>Name shown on this page and in alerts
-        <input id="mName" value="${esc(h.name || "")}" placeholder="e.g. ${esc(h.house)} Horde"></label>
+        <input id="mName" value="${esc(h.name || "")}" placeholder="e.g. PvP Horde"></label>
       <button class="btn" id="mSave">Save name</button>
     </div>
     <div class="form">
@@ -505,6 +517,14 @@ async function manageHouse(h) {
       ${h.start_hour != null ? `<button class="btn" id="mUncut">Keep all days again</button>` : ""}
     </div>
     <p class="hint">E.g. the day you started your current character, if another faction's prices got in before that.</p>
+    <div class="form">
+      <label>Move all these prices to an archive called
+        <input id="mArchive" placeholder="e.g. Alliance Old Data"></label>
+      <button class="btn" id="mArch">Move to archive</button>
+    </div>
+    <p class="hint">Keeps them as a separate entry in the list at the top that uploads never change, and this
+      auction house starts again empty: days up to ${day(h.last_hour)} stay out when Auctionator sends them again,
+      newer prices come in as usual. E.g. for a deleted character's prices.</p>
     <div class="form"><button class="btn danger" id="mHide">Ignore this auction house</button></div>
     <p class="hint">Deletes its prices and skips it in future uploads. E.g. for a character you deleted.</p>`)
     + `${hidden.length ? `<h3 style="margin:20px 0 6px;font-size:14px">Ignored auction houses</h3>
@@ -519,6 +539,23 @@ async function manageHouse(h) {
   if (!h) return;
   $("mSave").onclick = async () => {
     if (await change("house/name", { house: h.house, name: $("mName").value }, "POST")) location.reload();
+  };
+  if (h.archive_of) {
+    $("mDelete").onclick = async () => {
+      if (!confirm(`Delete the archive ${name} for good? No upload brings these prices back.`)) return;
+      if (await change("house", { house: h.house }, "DELETE")) location.reload();
+    };
+    return;
+  }
+  $("mArch").onclick = async () => {
+    const label = $("mArchive").value.trim();
+    if (!label) return alert("Type a name for the archive first, e.g. Alliance Old Data.");
+    if (!confirm(`Move all ${name} prices (${day(h.first_hour)} – ${day(h.last_hour)}) to an archive called "${label}"?`)) return;
+    const r = await change("house/archive", { house: h.house, name: label }, "POST");
+    if (r) {
+      alert(`Moved ${r.moved_rows.toLocaleString()} prices to "${label}".`);
+      localStorage.setItem("house", r.archive); location.reload();
+    }
   };
   $("mCut").onclick = async () => {
     const date = $("mStart").value;
@@ -547,7 +584,7 @@ async function start() {
   const hs = await fetch("/api/houses").then(r => r.json());
   const sel = document.getElementById("house");
   // Newest prices first, each with its newest day, so a stale auction house is easy to spot.
-  sel.innerHTML = hs.map(h => `<option value="${esc(h.house)}">${esc(houseName(h))} AH · up to ${day(h.last_hour)}</option>`).join("");
+  sel.innerHTML = hs.map(h => `<option value="${esc(h.house)}">${esc(houseName(h))} ${h.archive_of ? "· archive" : "AH"} · up to ${day(h.last_hour)}</option>`).join("");
   const saved = localStorage.getItem("house");
   house = hs.some(h => h.house === saved) ? saved : hs[0]?.house || "";
   sel.value = house;
@@ -557,10 +594,11 @@ async function start() {
     const h = hs.find(x => x.house === house), el = document.getElementById("meta");
     if (!h) { el.textContent = "No data yet"; return; }
     const age = dayNo(Date.now() / 3600e3) - dayNo(h.last_hour);
-    const fresher = hs.find(x => x.house !== h.house && x.last_hour > h.last_hour + 24);
+    const fresher = !h.archive_of && hs.find(x => x.house !== h.house && x.last_hour > h.last_hour + 24);
     el.innerHTML = esc(`${h.items.toLocaleString()} items · ${h.scans} ${h.daily ? "days" : "scan hours"} of prices, `
         + (day(h.first_hour) === day(h.last_hour) ? day(h.last_hour) : `${day(h.first_hour)} – ${day(h.last_hour)}`))
       + (fresher ? ` · <a href="#" id="toFresher" class="warn">⚠ newer prices in ${esc(houseName(fresher))}, up to ${day(fresher.last_hour)}</a>`
+         : h.archive_of ? " · archive: uploads don't change it"
          : age >= 2 ? ` · <a href="#check" class="warn">⚠ newest prices are ${age} days old</a>` : "");
     if (fresher) document.getElementById("toFresher").onclick = e => { e.preventDefault(); pickHouse(fresher.house); };
   };

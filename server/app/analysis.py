@@ -84,7 +84,8 @@ def houses():
     for r in rows:
         s = settings.get(r["house"]) or {}
         if not s.get("hidden"):
-            out.append({**dict(r), "name": s.get("name"), "start_hour": s.get("start_hour")})
+            out.append({**dict(r), "name": s.get("name"), "start_hour": s.get("start_hour"),
+                        "archive_of": s.get("archive_of")})
     return out
 
 
